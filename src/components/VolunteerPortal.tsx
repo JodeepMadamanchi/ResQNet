@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {useI18n} from '../contexts/I18nContext';
-import {FLOOD_ZONES} from '../data/safetyAndZones';
+import {EMERGENCY_HELPLINES, FLOOD_ZONES} from '../data/safetyAndZones';
 import {DEFAULT_VOLUNTEER_BADGE, VOLUNTEER_PIN} from '../lib/security';
 import {formatReportTime} from '../lib/storage';
 import {parseEmergencyTranscript} from '../lib/voiceParser';
@@ -397,6 +397,7 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
           onToggleCheck={onToggleSafetyCheck}
           recentReportId={lastSubmitted?.id}
           onDismiss={() => setShowOfflineSafetyBanner(false)}
+          showHelplines={false}
         />
       )}
 
@@ -710,8 +711,40 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
           </form>
         </section>
 
-        {/* Right Column: Delivery Status + Quick Link to Outbox + Offline Safety */}
+        {/* Right Column: Emergency Numbers + Connection Status + Quick Link to Outbox + Safety Steps */}
         <section className="space-y-6 lg:col-span-5">
+          {/* Organized Emergency Numbers Card */}
+          <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+            <h2 className="text-[19px] font-bold text-[#202923]">
+              {t.safety.helplinesHeading}
+            </h2>
+            <div className="mt-3 divide-y divide-[#E3E5DF] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60">
+              {EMERGENCY_HELPLINES.map((line) => {
+                const localizedLine = t.safety.helplines[line.id] ?? {
+                  agency: line.agency,
+                  coverage: line.coverage,
+                };
+                return (
+                  <div
+                    key={line.id}
+                    className="flex items-center justify-between gap-3 bg-white p-3.5 first:rounded-t-xl last:rounded-b-xl"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[16px] font-bold text-[#202923]">{localizedLine.agency}</p>
+                      <p className="mt-0.5 text-[14px] text-[#4B584F]">{localizedLine.coverage}</p>
+                    </div>
+                    <a
+                      href={`tel:${line.number}`}
+                      className="inline-flex min-h-[46px] min-w-[118px] shrink-0 items-center justify-center rounded-xl bg-[#A94D48] px-4 py-2 font-mono text-[16px] font-bold text-white tabular-nums transition-colors hover:bg-[#903F3B] whitespace-nowrap"
+                    >
+                      {t.safety.callWord} {line.number}
+                    </a>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Direct Delivery Status */}
           <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
             <h2 className="text-[19px] font-bold text-[#202923]">
@@ -764,11 +797,12 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
             </button>
           </div>
 
-          {/* Compact Offline Safety Card Always Accessible */}
+          {/* Compact Offline Safety Steps Always Accessible */}
           <OfflineSafetyCard
             checkedIds={checkedSafetyIds}
             onToggleCheck={onToggleSafetyCheck}
             compact
+            showHelplines={false}
           />
         </section>
       </div>

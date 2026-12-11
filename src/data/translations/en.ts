@@ -296,33 +296,17 @@ export const EN_TRANSLATIONS: AppTranslations = {
       },
     },
     helplines: {
-      'national-112': {
-        agency: 'National Emergency Helpline (All-in-One Police, Fire & Rescue)',
-        coverage: '24/7 unified emergency response and emergency SMS',
+      'police-100': {
+        agency: 'Police',
+        coverage: '24/7 police assistance and emergency response',
       },
       'ambulance-108': {
-        agency: 'Emergency Ambulance & Disaster Medical Service',
-        coverage: '24/7 emergency medical care and ambulance transport',
-      },
-      'ndma-1078': {
-        agency: 'National Disaster Management Authority (NDMA) Helpline',
-        coverage: 'National disaster alerts, relief coordination, and rescue guidance',
-      },
-      'state-1070': {
-        agency: 'State Disaster / Flood Control Room',
-        coverage: 'State-level flood alerts, water level updates, and rescue boats',
-      },
-      'district-1077': {
-        agency: 'District Emergency Operations Center',
-        coverage: 'Local district control room for shelter and rescue dispatch',
+        agency: 'Ambulance',
+        coverage: '24/7 emergency medical care and ambulance',
       },
       'fire-101': {
-        agency: 'Fire & Rescue Services',
-        coverage: 'Fire emergencies, trapped rescue, and hazard response',
-      },
-      'ndrf-control': {
-        agency: 'NDRF (National Disaster Response Force) Control Room',
-        coverage: '24/7 specialized flood rescue and disaster response control room',
+        agency: 'Fire Rescue',
+        coverage: '24/7 fire emergencies and rescue support',
       },
     },
   },

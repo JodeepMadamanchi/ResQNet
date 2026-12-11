@@ -11,6 +11,7 @@ interface OfflineSafetyCardProps {
   recentReportId?: string;
   onDismiss?: () => void;
   compact?: boolean;
+  showHelplines?: boolean;
 }
 
 export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
@@ -19,6 +20,7 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
   recentReportId,
   onDismiss,
   compact = false,
+  showHelplines = true,
 }) => {
   const {t} = useI18n();
 
@@ -56,8 +58,12 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
         )}
       </div>
 
-      <div className={`mt-6 grid gap-6 ${compact ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'}`}>
-        <div className={compact ? '' : 'lg:col-span-7'}>
+      <div
+        className={`mt-6 grid gap-6 ${
+          compact || !showHelplines ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
+        }`}
+      >
+        <div className={compact || !showHelplines ? '' : 'lg:col-span-7'}>
           <h3 className="text-[18px] font-bold text-[#202923]">
             {t.safety.stepsHeading} ({checkedIds.length} {t.safety.ofWord}{' '}
             {FLOOD_SAFETY_INSTRUCTIONS.length} {t.safety.doneWord})
@@ -122,43 +128,42 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
           </ul>
         </div>
 
-        <div className={compact ? '' : 'lg:col-span-5'}>
-          <h3 className="text-[18px] font-bold text-[#202923]">{t.safety.helplinesHeading}</h3>
-          <div className="mt-3 space-y-3">
-            {EMERGENCY_HELPLINES.map((line) => {
-              const localizedLine = t.safety.helplines[line.id] ?? {
-                agency: line.agency,
-                coverage: line.coverage,
-              };
-              const dialTargets = line.dialNumbers ?? [{display: line.number, tel: line.number}];
-              return (
-                <div
-                  key={line.id}
-                  className="flex flex-col gap-3 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] p-4"
-                >
-                  <div>
-                    <p className="text-[16px] font-bold text-[#202923]">{localizedLine.agency}</p>
-                    <p className="mt-1 text-[14px] text-[#4B584F]">
-                      {localizedLine.coverage}
-                      {line.availableOfflineSms ? ` · ${t.safety.supportsSms}` : ''}
-                    </p>
+        {showHelplines && (
+          <div className={compact ? '' : 'lg:col-span-5'}>
+            <h3 className="text-[18px] font-bold text-[#202923]">{t.safety.helplinesHeading}</h3>
+            <div className="mt-3 divide-y divide-[#E3E5DF] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60">
+              {EMERGENCY_HELPLINES.map((line) => {
+                const localizedLine = t.safety.helplines[line.id] ?? {
+                  agency: line.agency,
+                  coverage: line.coverage,
+                };
+                const dialTargets = line.dialNumbers ?? [{display: line.number, tel: line.number}];
+                return (
+                  <div
+                    key={line.id}
+                    className="flex flex-col gap-3 bg-white p-4 first:rounded-t-xl last:rounded-b-xl sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[16px] font-bold text-[#202923]">{localizedLine.agency}</p>
+                      <p className="mt-0.5 text-[14px] text-[#4B584F]">{localizedLine.coverage}</p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {dialTargets.map((target) => (
+                        <a
+                          key={target.tel}
+                          href={`tel:${target.tel}`}
+                          className="inline-flex min-h-[46px] min-w-[120px] items-center justify-center rounded-xl bg-[#A94D48] px-4 py-2 font-mono text-[16px] font-bold text-white tabular-nums transition-colors hover:bg-[#903F3B] whitespace-nowrap"
+                        >
+                          {t.safety.callWord} {target.display}
+                        </a>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {dialTargets.map((target) => (
-                      <a
-                        key={target.tel}
-                        href={`tel:${target.tel}`}
-                        className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-[#A94D48] px-4 py-2 font-mono text-[16px] font-bold text-white tabular-nums transition-colors hover:bg-[#903F3B] whitespace-nowrap"
-                      >
-                        {t.safety.callWord} {target.display}
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </section>
   );
