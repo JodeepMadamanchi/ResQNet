@@ -1,0 +1,6 @@
+{
+  "name": "ResQNet",
+  "description": "Offline-first disaster field reporting, triage response hub, and resilient emergency communication simulator.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
