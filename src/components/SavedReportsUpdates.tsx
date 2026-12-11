@@ -1,6 +1,5 @@
 import React, {useState} from 'react';
 import {formatTemplate, useI18n} from '../contexts/I18nContext';
-import {localizeRoutePath} from '../lib/routeLocalize';
 import {buildSmsHref, buildSmsPayload, formatReportTime} from '../lib/storage';
 import {DisasterReport, FieldUpdateItem} from '../types/resqnet';
 import {VoiceClipPlayer} from './VoiceClipPlayer';
@@ -24,7 +23,7 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
   onSyncAllPending,
   onGoToSendForm,
 }) => {
-  const {t, speakNow, speakOnTap, localizeReport} = useI18n();
+  const {t, localizeReport} = useI18n();
 
   const [outboxFilter, setOutboxFilter] = useState<'all' | 'Pending' | 'Failed' | 'Sent'>('all');
   const [expandedSmsId, setExpandedSmsId] = useState<string | null>(null);
@@ -46,7 +45,6 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
     try {
       await navigator.clipboard.writeText(buildSmsPayload(report));
       setCopiedId(report.id);
-      speakOnTap(t.volunteer.copied);
       setTimeout(() => setCopiedId((prev) => (prev === report.id ? null : prev)), 2000);
     } catch {
       // ignore clipboard errors
@@ -56,69 +54,44 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
   return (
     <div className="space-y-6">
       {/* Page Heading Card */}
-      <section className="rounded-2xl border border-[#E3E5DF] bg-white p-6 sm:p-7">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="max-w-2xl">
+      <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
             <h1 className="text-[28px] sm:text-[32px] font-bold leading-tight text-[#202923]">
               {t.common.navOutbox}
             </h1>
-            <p className="mt-2 text-[16px] leading-relaxed text-[#4B584F]">
-              {t.volunteer.outboxSubtitle}
+            <p className="mt-1 font-mono text-[14px] font-bold text-[#4B584F] tabular-nums">
+              {pendingOrFailedCount} {t.overview.cardWaiting} · {sentCount}{' '}
+              {t.overview.cardSentSafely}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() =>
-                speakNow(
-                  `${t.common.navOutbox}. ${t.volunteer.outboxSubtitle} ${pendingOrFailedCount} ${t.overview.cardWaiting}. ${sentCount} ${t.overview.cardSentSafely}.`,
-                )
-              }
-              className="min-h-[46px] rounded-xl border-2 border-[#202923] bg-white px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
-            >
-              {t.common.listen}
-            </button>
-
-            <button
-              type="button"
-              onClick={onGoToSendForm}
-              className="min-h-[48px] rounded-xl bg-[#526B59] px-5 py-2.5 text-[16px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
-            >
-              {t.common.sendHelpRequestBtn}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onGoToSendForm}
+            className="min-h-[48px] rounded-xl bg-[#526B59] px-5 py-2.5 text-[16px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
+          >
+            {t.common.sendHelpRequestBtn}
+          </button>
         </div>
       </section>
 
       {/* My Saved Reports (Offline Outbox) */}
       <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
-              {t.volunteer.outboxTitle}
-            </h2>
-            <p className="mt-1 text-[16px] text-[#4B584F]">{t.volunteer.outboxSubtitle}</p>
-          </div>
+          <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
+            {t.volunteer.outboxTitle}
+          </h2>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {pendingOrFailedCount > 0 && (
             <button
               type="button"
-              onClick={() => speakNow(`${t.volunteer.outboxTitle}. ${t.volunteer.outboxSubtitle}`)}
-              className="min-h-[44px] rounded-xl border border-[#202923] bg-white px-4 py-2 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
+              onClick={onSyncAllPending}
+              className="min-h-[46px] rounded-xl bg-[#526B59] px-5 py-2 text-[15px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
             >
-              {t.common.listen}
+              {t.volunteer.sendAllWaiting} ({pendingOrFailedCount})
             </button>
-            {pendingOrFailedCount > 0 && (
-              <button
-                type="button"
-                onClick={onSyncAllPending}
-                className="min-h-[46px] rounded-xl bg-[#526B59] px-5 py-2 text-[15px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
-              >
-                {t.volunteer.sendAllWaiting} ({pendingOrFailedCount})
-              </button>
-            )}
-          </div>
+          )}
         </div>
 
         {/* Outbox Filter Tabs */}
@@ -137,10 +110,7 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
               <button
                 key={tab}
                 type="button"
-                onClick={() => {
-                  setOutboxFilter(tab);
-                  speakOnTap(label);
-                }}
+                onClick={() => setOutboxFilter(tab)}
                 className={`min-h-[44px] rounded-lg px-3 py-2 text-[15px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
                   active
                     ? 'bg-[#202923] text-white'
@@ -166,7 +136,6 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
                 (report.syncStatus === 'Pending' || report.syncStatus === 'Failed');
               const smsExpanded = expandedSmsId === report.id;
               const localized = localizeReport(report);
-              const localizedRoute = localizeRoutePath(report.routePath, t);
 
               const statusBadgeClass =
                 report.syncStatus === 'Sent'
@@ -183,8 +152,6 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
                     : report.syncStatus === 'Sending'
                       ? t.volunteer.statusSending
                       : t.volunteer.statusWaiting;
-
-              const reportSpeech = `${localized.title}. ${localized.description}. ${t.manager.locationWord} ${localized.locationText}. ${report.peopleAffected} ${t.volunteer.peopleNeedHelp}. ${statusLabel}.`;
 
               return (
                 <article
@@ -212,18 +179,9 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => speakNow(reportSpeech)}
-                        className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                      >
-                        {t.common.listen}
-                      </button>
-                      <span className={`rounded-lg border px-3 py-1 text-[14px] font-bold ${statusBadgeClass}`}>
-                        {statusLabel}
-                      </span>
-                    </div>
+                    <span className={`rounded-lg border px-3 py-1 text-[14px] font-bold ${statusBadgeClass}`}>
+                      {statusLabel}
+                    </span>
                   </div>
 
                   <h3 className="mt-2.5 text-[19px] font-bold text-[#202923]">{localized.title}</h3>
@@ -265,12 +223,6 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
                     )}
                   </div>
 
-                  {localizedRoute.length > 0 && (
-                    <p className="mt-3 rounded-xl border border-[#E3E5DF] bg-white px-3.5 py-2.5 font-mono text-[14px] text-[#202923]">
-                      {t.volunteer.pathWord} {localizedRoute.join(' -> ')}
-                    </p>
-                  )}
-
                   {report.voiceClip && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E3E5DF] bg-white px-3.5 py-2.5">
                       <span className="text-[14px] font-bold text-[#4B584F]">
@@ -293,7 +245,6 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
 
                         <a
                           href={buildSmsHref(report)}
-                          onClick={() => speakOnTap(t.volunteer.sendBySms)}
                           className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-[#E3B8B5] bg-[#FBF2F1] px-4 py-2.5 text-[16px] font-bold text-[#A94D48] transition-colors hover:bg-[#F5E1DF] whitespace-nowrap"
                         >
                           {t.volunteer.sendBySms}
@@ -302,13 +253,7 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          const next = smsExpanded ? null : report.id;
-                          setExpandedSmsId(next);
-                          speakOnTap(
-                            smsExpanded ? t.volunteer.hideSmsText : t.volunteer.seeSmsText,
-                          );
-                        }}
+                        onClick={() => setExpandedSmsId(smsExpanded ? null : report.id)}
                         className="py-1 text-[14px] font-bold text-[#202923] underline underline-offset-4 hover:text-[#526B59] cursor-pointer"
                       >
                         {smsExpanded ? t.volunteer.hideSmsText : t.volunteer.seeSmsText}
@@ -351,28 +296,17 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
             </h2>
             <p className="mt-1 text-[16px] text-[#4B584F]">{t.fieldUpdates.sectionSubtitle}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() =>
-                speakNow(`${t.fieldUpdates.sectionTitle}. ${t.fieldUpdates.sectionSubtitle}`)
-              }
-              className="min-h-[42px] rounded-xl border border-[#202923] bg-white px-4 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-            >
-              {t.common.listen}
-            </button>
-            <span
-              className={`rounded-lg border px-3.5 py-2 text-[14px] font-bold whitespace-nowrap ${
-                hasVolunteerConnection
-                  ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]'
-                  : 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
-              }`}
-            >
-              {hasVolunteerConnection
-                ? t.fieldUpdates.syncStatusOnline
-                : t.fieldUpdates.syncStatusOffline}
-            </span>
-          </div>
+          <span
+            className={`rounded-lg border px-3.5 py-2 text-[14px] font-bold whitespace-nowrap ${
+              hasVolunteerConnection
+                ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]'
+                : 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
+            }`}
+          >
+            {hasVolunteerConnection
+              ? t.fieldUpdates.syncStatusOnline
+              : t.fieldUpdates.syncStatusOffline}
+          </span>
         </div>
 
         {!hasVolunteerConnection && pendingFieldUpdatesCount > 0 && (
@@ -419,8 +353,6 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
                     ? 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
                     : 'border-[#202923] bg-[#202923] text-white';
 
-              const updateSpeech = `${displayTitle}. ${t.manager.locationWord} ${displayLocation}. ${item.peopleAffected} ${t.manager.peopleAffectedWord}. ${localizedUrgency} ${t.volunteer.urgencyWord}. ${rescueStatusLabel}. ${displayDesc}`;
-
               return (
                 <article
                   key={item.reportId}
@@ -443,18 +375,9 @@ export const SavedReportsUpdates: React.FC<SavedReportsUpdatesProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => speakNow(updateSpeech)}
-                        className="min-h-[38px] rounded-xl border border-[#202923] bg-white px-3.5 py-1 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                      >
-                        {t.common.listen}
-                      </button>
-                      <span className="font-mono text-[14px] text-[#4B584F] tabular-nums">
-                        {t.fieldUpdates.updatedLabel} {formatReportTime(item.updatedAt)}
-                      </span>
-                    </div>
+                    <span className="font-mono text-[14px] text-[#4B584F] tabular-nums">
+                      {t.fieldUpdates.updatedLabel} {formatReportTime(item.updatedAt)}
+                    </span>
                   </div>
 
                   <h3 className="mt-2.5 text-[19px] font-bold text-[#202923]">{displayTitle}</h3>

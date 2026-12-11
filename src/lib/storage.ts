@@ -1,19 +1,9 @@
+import {INITIAL_REPORTS} from '../data/safetyAndZones';
 import {
-  INITIAL_NETWORK_LINKS,
-  INITIAL_NETWORK_NODES,
-  INITIAL_REPORTS,
-} from '../data/safetyAndZones';
-import {
-  DeliveryAttemptLog,
   DisasterReport,
   DispatchStatus,
   FieldUpdateItem,
-  NetworkLink,
-  NetworkNode,
-  NetworkSimMode,
   PriorityEvaluation,
-  SimConditions,
-  SourceNodeId,
   UrgencyLevel,
 } from '../types/resqnet';
 import {
@@ -24,12 +14,7 @@ import {
 } from './security';
 
 const REPORTS_KEY = 'resqnet_reports_v5';
-const NET_MODE_KEY = 'resqnet_network_mode_v5';
 const CHECKLIST_KEY = 'resqnet_safety_checked_v5';
-const NODES_KEY = 'resqnet_nodes_v5';
-const LINKS_KEY = 'resqnet_links_v5';
-const SIM_CONDITIONS_KEY = 'resqnet_sim_conditions_v5';
-const LOGS_KEY = 'resqnet_delivery_logs_v5';
 const VISIBLE_UPDATES_KEY = 'resqnet_visible_updates_v5';
 const PENDING_UPDATES_KEY = 'resqnet_pending_updates_v5';
 
@@ -168,44 +153,6 @@ export function saveReports(reports: DisasterReport[]): void {
   }
 }
 
-export function loadNetworkMode(): NetworkSimMode {
-  try {
-    const saved = localStorage.getItem(NET_MODE_KEY) as NetworkSimMode | null;
-    if (saved === 'online' || saved === 'weak' || saved === 'offline') {
-      return saved;
-    }
-    return 'online';
-  } catch {
-    return 'online';
-  }
-}
-
-export function saveNetworkMode(mode: NetworkSimMode): void {
-  try {
-    localStorage.setItem(NET_MODE_KEY, mode);
-  } catch {
-    // ignore
-  }
-}
-
-export function loadSimConditions(): SimConditions {
-  try {
-    const raw = localStorage.getItem(SIM_CONDITIONS_KEY);
-    if (!raw) return {delayMs: 600, packetLossPct: 0};
-    return JSON.parse(raw) as SimConditions;
-  } catch {
-    return {delayMs: 600, packetLossPct: 0};
-  }
-}
-
-export function saveSimConditions(cond: SimConditions): void {
-  try {
-    localStorage.setItem(SIM_CONDITIONS_KEY, JSON.stringify(cond));
-  } catch {
-    // ignore
-  }
-}
-
 export function loadCheckedSafetyIds(): string[] {
   try {
     const raw = localStorage.getItem(CHECKLIST_KEY);
@@ -223,64 +170,6 @@ export function saveCheckedSafetyIds(ids: string[]): void {
   }
 }
 
-export function loadNetworkNodes(): NetworkNode[] {
-  try {
-    const raw = localStorage.getItem(NODES_KEY);
-    if (!raw) {
-      localStorage.setItem(NODES_KEY, JSON.stringify(INITIAL_NETWORK_NODES));
-      return INITIAL_NETWORK_NODES;
-    }
-    return JSON.parse(raw) as NetworkNode[];
-  } catch {
-    return INITIAL_NETWORK_NODES;
-  }
-}
-
-export function saveNetworkNodes(nodes: NetworkNode[]): void {
-  try {
-    localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadNetworkLinks(): NetworkLink[] {
-  try {
-    const raw = localStorage.getItem(LINKS_KEY);
-    if (!raw) {
-      localStorage.setItem(LINKS_KEY, JSON.stringify(INITIAL_NETWORK_LINKS));
-      return INITIAL_NETWORK_LINKS;
-    }
-    return JSON.parse(raw) as NetworkLink[];
-  } catch {
-    return INITIAL_NETWORK_LINKS;
-  }
-}
-
-export function saveNetworkLinks(links: NetworkLink[]): void {
-  try {
-    localStorage.setItem(LINKS_KEY, JSON.stringify(links));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadDeliveryLogs(): DeliveryAttemptLog[] {
-  try {
-    const raw = localStorage.getItem(LOGS_KEY);
-    return raw ? (JSON.parse(raw) as DeliveryAttemptLog[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveDeliveryLogs(logs: DeliveryAttemptLog[]): void {
-  try {
-    localStorage.setItem(LOGS_KEY, JSON.stringify(logs.slice(0, 30)));
-  } catch {
-    // ignore
-  }
-}
 
 export function reportToFieldUpdate(
   report: DisasterReport,
@@ -373,92 +262,19 @@ export function savePendingFieldUpdates(updates: FieldUpdateItem[]): void {
   }
 }
 
-export function resetNetworkTopology(): {
-  nodes: NetworkNode[];
-  links: NetworkLink[];
-  mode: NetworkSimMode;
-  conditions: SimConditions;
-} {
-  saveNetworkNodes(INITIAL_NETWORK_NODES);
-  saveNetworkLinks(INITIAL_NETWORK_LINKS);
-  saveNetworkMode('online');
-  const conditions = {delayMs: 600, packetLossPct: 0};
-  saveSimConditions(conditions);
-  return {
-    nodes: INITIAL_NETWORK_NODES,
-    links: INITIAL_NETWORK_LINKS,
-    mode: 'online',
-    conditions,
-  };
-}
-
 export function resetAllDemoData() {
   const seededReports = INITIAL_REPORTS.map(hydrateReportSecurity);
   const initialUpdates = buildInitialFieldUpdates();
   clearRateLimitHistory();
   saveReports(seededReports);
-  saveDeliveryLogs([]);
   saveCheckedSafetyIds([]);
   saveVisibleFieldUpdates(initialUpdates);
   savePendingFieldUpdates([]);
   return {
     reports: seededReports,
-    logs: [] as DeliveryAttemptLog[],
     visibleUpdates: initialUpdates,
     pendingUpdates: [] as FieldUpdateItem[],
-    ...resetNetworkTopology(),
   };
-}
-
-export function findRouteToCoordinator(
-  sourceId: SourceNodeId,
-  nodes: NetworkNode[],
-  links: NetworkLink[],
-  networkMode: NetworkSimMode,
-  browserOnline: boolean,
-): NetworkNode['id'][] | null {
-  if (!browserOnline || networkMode === 'offline') {
-    return null;
-  }
-
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const startNode = nodeMap.get(sourceId);
-  const hqNode = nodeMap.get('node-e');
-
-  if (!startNode?.online || !hqNode?.online) {
-    return null;
-  }
-
-  const isConnected = (u: NetworkNode['id'], v: NetworkNode['id']) =>
-    links.some(
-      (l) =>
-        l.online && ((l.from === u && l.to === v) || (l.from === v && l.to === u)),
-    );
-
-  if (isConnected(sourceId, 'node-e')) {
-    return [sourceId, 'node-e'];
-  }
-
-  const queue: NetworkNode['id'][][] = [[sourceId]];
-  const visited = new Set<NetworkNode['id']>([sourceId]);
-
-  while (queue.length > 0) {
-    const path = queue.shift()!;
-    const current = path[path.length - 1];
-    if (current === 'node-e') {
-      return path;
-    }
-
-    for (const candidate of nodes) {
-      if (!candidate.online || visited.has(candidate.id)) continue;
-      if (isConnected(current, candidate.id)) {
-        visited.add(candidate.id);
-        queue.push([...path, candidate.id]);
-      }
-    }
-  }
-
-  return null;
 }
 
 export function buildSmsPayload(report: DisasterReport): string {

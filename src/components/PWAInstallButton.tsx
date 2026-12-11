@@ -9,7 +9,7 @@ interface PWAInstallButtonProps {
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({variant = 'header'}) => {
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showGuideModal, setShowGuideModal] = useState(false);
-  const {t, speakOnTap} = useI18n();
+  const {t} = useI18n();
 
   if (isInstalled) {
     return null;
@@ -19,10 +19,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({variant = 'he
     return (
       <button
         type="button"
-        onClick={() => {
-          speakOnTap(t.common.saveAppOnPhone);
-          install();
-        }}
+        onClick={() => install()}
         className={
           variant === 'header'
             ? 'inline-flex min-h-[44px] items-center rounded-xl bg-[#526B59] px-4 py-2 text-[15px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap shrink-0 cursor-pointer'
@@ -39,10 +36,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({variant = 'he
       <>
         <button
           type="button"
-          onClick={() => {
-            speakOnTap(isIOS ? t.common.saveAppOnIphone : t.common.saveAppOnPhone);
-            setShowGuideModal(true);
-          }}
+          onClick={() => setShowGuideModal(true)}
           className="inline-flex min-h-[44px] items-center rounded-xl border border-[#E3E5DF] bg-white px-4 py-2 text-[14px] font-bold text-[#202923] transition-colors hover:bg-[#F3F2ED] whitespace-nowrap shrink-0 cursor-pointer"
         >
           {isIOS ? t.common.saveAppOnIphone : t.common.saveAppOnPhone}
@@ -65,10 +59,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({variant = 'he
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    speakOnTap(t.common.close);
-                    setShowGuideModal(false);
-                  }}
+                  onClick={() => setShowGuideModal(false)}
                   className="min-h-[44px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-3.5 py-2 text-[14px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
                 >
                   {t.common.close}
@@ -91,10 +82,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({variant = 'he
 
               <button
                 type="button"
-                onClick={() => {
-                  speakOnTap(t.common.gotIt);
-                  setShowGuideModal(false);
-                }}
+                onClick={() => setShowGuideModal(false)}
                 className="mt-5 min-h-[48px] w-full rounded-xl bg-[#526B59] py-2.5 text-[16px] font-bold text-white transition-colors hover:bg-[#425848] cursor-pointer"
               >
                 {t.common.gotIt}

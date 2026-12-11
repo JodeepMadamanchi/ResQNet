@@ -1,6 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {useI18n} from '../contexts/I18nContext';
-import {stopSpeaking} from '../lib/speech';
 import {VoiceClipAttachment} from '../types/resqnet';
 
 interface VoiceClipPlayerProps {
@@ -9,7 +8,7 @@ interface VoiceClipPlayerProps {
 }
 
 export const VoiceClipPlayer: React.FC<VoiceClipPlayerProps> = ({clip, compact = false}) => {
-  const {t, speakNow} = useI18n();
+  const {t} = useI18n();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -38,16 +37,12 @@ export const VoiceClipPlayer: React.FC<VoiceClipPlayerProps> = ({clip, compact =
       return;
     }
 
-    stopSpeaking();
     try {
       el.currentTime = 0;
       await el.play();
       setIsPlaying(true);
     } catch {
       setIsPlaying(false);
-      if (clip.transcript) {
-        speakNow(clip.transcript);
-      }
     }
   };
 

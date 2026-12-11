@@ -148,6 +148,11 @@ export interface AppTranslations {
     cardWaitingTeam: string;
     cardUnassigned: string;
     cardOnManagerScreen: string;
+    statNetworkStatus: string;
+    statWaiting: string;
+    statDelivered: string;
+    statOfflineReady: string;
+    statReadyValue: string;
     step1Label: string;
     step1Title: string;
     step1Desc: string;
@@ -433,5 +438,13 @@ export interface AppTranslations {
     clockSimSpeech: string;
     dismissAlertBtn: string;
     tamperedReportLabel: string;
+    volunteerPinTitle: string;
+    volunteerPinDemoHint: string;
+    managerPinTitle: string;
+    managerPinDemoHint: string;
+    wrongPinError: string;
+    pinClearBtn: string;
+    pinBackBtn: string;
+    lockPortalBtn: string;
   };
 }

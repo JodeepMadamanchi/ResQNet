@@ -1,8 +1,8 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {useI18n} from '../contexts/I18nContext';
 import {FLOOD_ZONES} from '../data/safetyAndZones';
-import {DEFAULT_VOLUNTEER_BADGE} from '../lib/security';
-import {findRouteToCoordinator, formatReportTime} from '../lib/storage';
+import {DEFAULT_VOLUNTEER_BADGE, VOLUNTEER_PIN} from '../lib/security';
+import {formatReportTime} from '../lib/storage';
 import {parseEmergencyTranscript} from '../lib/voiceParser';
 import {
   ActiveVoiceSession,
@@ -12,21 +12,15 @@ import {
 import {
   DisasterReport,
   GeoCoordinates,
-  NetworkLink,
-  NetworkNode,
-  NetworkSimMode,
-  SourceNodeId,
   UrgencyLevel,
   VoiceClipAttachment,
 } from '../types/resqnet';
 import {OfflineSafetyCard} from './OfflineSafetyCard';
+import {PinKeypad} from './PinKeypad';
 import {VoiceClipPlayer} from './VoiceClipPlayer';
 
 interface VolunteerPortalProps {
   reports: DisasterReport[];
-  nodes: NetworkNode[];
-  links: NetworkLink[];
-  networkMode: NetworkSimMode;
   browserOnline: boolean;
   checkedSafetyIds: string[];
   volunteerBadgeId: string;
@@ -41,10 +35,8 @@ interface VolunteerPortalProps {
     coordinates?: GeoCoordinates;
     urgency: UrgencyLevel;
     peopleAffected: number;
-    sourceNodeId: SourceNodeId;
     voiceClip?: VoiceClipAttachment;
   }) => {report?: DisasterReport; blockedReason?: string};
-  onOpenNetworkMap: () => void;
   onOpenSavedReports: () => void;
 }
 
@@ -57,19 +49,15 @@ const URGENCY_STYLES: {value: UrgencyLevel; activeClass: string}[] = [
 
 export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
   reports,
-  nodes,
-  links,
-  networkMode,
   browserOnline,
   checkedSafetyIds,
   volunteerBadgeId,
   onChangeVolunteerBadgeId,
   onToggleSafetyCheck,
   onSubmitReport,
-  onOpenNetworkMap,
   onOpenSavedReports,
 }) => {
-  const {lang, t, speakNow, speakOnTap} = useI18n();
+  const {lang, t} = useI18n();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -79,7 +67,6 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
   const [coordinates, setCoordinates] = useState<GeoCoordinates | undefined>(undefined);
   const [urgency, setUrgency] = useState<UrgencyLevel>('High');
   const [peopleAffected, setPeopleAffected] = useState<number>(4);
-  const [sourceNodeId, setSourceNodeId] = useState<SourceNodeId>('node-a');
 
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsStatusMessage, setGpsStatusMessage] = useState<string | null>(null);
@@ -92,6 +79,17 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
   const [recordedClip, setRecordedClip] = useState<VoiceClipAttachment | null>(null);
   const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
   const [autoFillNotice, setAutoFillNotice] = useState<string | null>(null);
+  const [pendingSubmitDraft, setPendingSubmitDraft] = useState<{
+    volunteerBadgeId: string;
+    title: string;
+    description: string;
+    locationText: string;
+    zoneId: string;
+    coordinates?: GeoCoordinates;
+    urgency: UrgencyLevel;
+    peopleAffected: number;
+    voiceClip?: VoiceClipAttachment;
+  } | null>(null);
   const activeSessionRef = useRef<ActiveVoiceSession | null>(null);
 
   useEffect(() => {
@@ -110,17 +108,12 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
     return t.volunteer.zones[zoneId]?.label ?? customLocationText;
   }, [locationEditedManually, zoneId, customLocationText, t]);
 
-  const liveRoute = useMemo(
-    () => findRouteToCoordinator(sourceNodeId, nodes, links, networkMode, browserOnline),
-    [sourceNodeId, nodes, links, networkMode, browserOnline],
-  );
-
   const lastSubmitted = useMemo(
     () => reports.find((r) => r.id === lastSubmittedId) ?? null,
     [reports, lastSubmittedId],
   );
 
-  const isEffectivelyOffline = !browserOnline || networkMode === 'offline' || liveRoute === null;
+  const isEffectivelyOffline = !browserOnline;
 
   const waitingCount = reports.filter(
     (r) =>
@@ -134,21 +127,15 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
     setLocationEditedManually(false);
     if (newZoneId === 'custom') {
       setCustomLocationText('');
-      speakOnTap(t.volunteer.zones.custom.label);
     } else {
       const zoneLabel = t.volunteer.zones[newZoneId]?.label ?? '';
       setCustomLocationText(zoneLabel);
-      speakOnTap(zoneLabel);
     }
   };
 
-  const handleGetGps = (silentMode = false) => {
-    if (!silentMode) {
-      speakOnTap(t.volunteer.q3FindLocation);
-    }
+  const handleGetGps = () => {
     if (!('geolocation' in navigator)) {
       setGpsStatusMessage(t.volunteer.gpsUnavailable);
-      if (!silentMode) speakNow(t.volunteer.gpsUnavailable);
       return;
     }
     setGpsLoading(true);
@@ -168,13 +155,11 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
         );
         setGpsLoading(false);
         setGpsStatusMessage(t.volunteer.gpsSuccess);
-        if (!silentMode) speakNow(t.volunteer.gpsSuccess);
       },
       (err) => {
         setGpsLoading(false);
         const errMsg = err.code === 1 ? t.volunteer.gpsDenied : t.volunteer.gpsIndoors;
         setGpsStatusMessage(errMsg);
-        if (!silentMode) speakNow(errMsg);
       },
       {enableHighAccuracy: true, timeout: 7000, maximumAge: 30000},
     );
@@ -192,7 +177,7 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
       setZoneId('custom');
       setLocationEditedManually(false);
       setCustomLocationText('');
-      handleGetGps(true);
+      handleGetGps();
     } else if (parsed.zoneId !== 'custom') {
       setZoneId(parsed.zoneId);
       setLocationEditedManually(false);
@@ -208,7 +193,6 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
     }
     setVoiceStatusMsg(null);
     setAutoFillNotice(t.voiceForm.autoFilledNotice);
-    speakNow(t.voiceForm.autoFilledSpeech);
   };
 
   const handleToggleRecording = async () => {
@@ -228,7 +212,6 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
       } else {
         setAutoFillNotice(null);
         setVoiceStatusMsg(t.voiceForm.offlineSavedMsg);
-        speakNow(`${t.voiceForm.recordingStoppedSpeech} ${t.voiceForm.offlineSavedMsg}`);
       }
       return;
     }
@@ -248,11 +231,9 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
       });
       activeSessionRef.current = session;
       setIsRecording(true);
-      speakNow(t.voiceForm.recordingStartedSpeech);
     } catch {
       setIsRecording(false);
       setVoiceStatusMsg(t.voiceForm.micUnavailableMsg);
-      speakNow(t.voiceForm.micUnavailableMsg);
     }
   };
 
@@ -267,7 +248,6 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
     setLiveTranscript('');
     setVoiceStatusMsg(null);
     setAutoFillNotice(null);
-    speakOnTap(t.voiceForm.clearRecording);
   };
 
   const applyPreset = (preset: (typeof t.volunteer.presets)[number]) => {
@@ -276,29 +256,25 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
     setUrgency(preset.urgency);
     setPeopleAffected(preset.people);
     setFormError(null);
-    speakOnTap(`${preset.title}. ${preset.description}`);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setFormError(t.volunteer.errTitle);
-      speakNow(t.volunteer.errTitle);
       return;
     }
     if (!effectiveLocationText.trim()) {
       setFormError(t.volunteer.errLocation);
-      speakNow(t.volunteer.errLocation);
       return;
     }
     if (!description.trim()) {
       setFormError(t.volunteer.errDesc);
-      speakNow(t.volunteer.errDesc);
       return;
     }
 
     setFormError(null);
-    const result = onSubmitReport({
+    setPendingSubmitDraft({
       volunteerBadgeId: volunteerBadgeId.trim() || DEFAULT_VOLUNTEER_BADGE,
       title: title.trim(),
       description: description.trim(),
@@ -307,13 +283,18 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
       coordinates,
       urgency,
       peopleAffected: Math.max(1, peopleAffected),
-      sourceNodeId,
       voiceClip: recordedClip ?? undefined,
     });
+  };
 
+  const handleConfirmVolunteerPin = () => {
+    if (!pendingSubmitDraft) return;
+    const draft = pendingSubmitDraft;
+    setPendingSubmitDraft(null);
+
+    const result = onSubmitReport(draft);
     if (result.blockedReason) {
       setFormError(result.blockedReason);
-      speakNow(result.blockedReason);
       return;
     }
 
@@ -338,55 +319,35 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
   return (
     <div className="space-y-6">
       {/* Page Title & Quick Action Strip */}
-      <section className="rounded-2xl border border-[#E3E5DF] bg-white p-6 sm:p-7">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="max-w-2xl">
+      <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
             <h1 className="text-[28px] sm:text-[32px] font-bold leading-tight text-[#202923]">
               {t.volunteer.formTitle}
             </h1>
-            <p className="mt-2 text-[16px] leading-relaxed text-[#4B584F]">
-              {t.volunteer.formSubtitle}
-            </p>
+            {t.volunteer.formSubtitle && (
+              <p className="mt-1.5 text-[16px] leading-relaxed text-[#4B584F]">
+                {t.volunteer.formSubtitle}
+              </p>
+            )}
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => speakNow(`${t.volunteer.formTitle}. ${t.volunteer.formSubtitle}`)}
-              className="min-h-[44px] rounded-xl border-2 border-[#202923] bg-white px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
-            >
-              {t.common.listen}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showOfflineSafetyBanner;
-                setShowOfflineSafetyBanner(next);
-                speakOnTap(next ? t.volunteer.hideSafetyTips : t.volunteer.showSafetyTips);
-              }}
-              className="min-h-[44px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] whitespace-nowrap cursor-pointer"
-            >
-              {showOfflineSafetyBanner ? t.volunteer.hideSafetyTips : t.volunteer.showSafetyTips}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowOfflineSafetyBanner(!showOfflineSafetyBanner)}
+            className="min-h-[44px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] whitespace-nowrap cursor-pointer"
+          >
+            {showOfflineSafetyBanner ? t.volunteer.hideSafetyTips : t.volunteer.showSafetyTips}
+          </button>
         </div>
       </section>
 
       {/* Volunteer Badge ID Selector & Custom Entry */}
       <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
-              {t.security.badgeBoxTitle}
-            </h2>
-            <p className="mt-1 text-[16px] text-[#4B584F]">{t.security.badgeBoxHint}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => speakNow(`${t.security.badgeBoxTitle}. ${t.security.badgeBoxHint}`)}
-            className="min-h-[44px] rounded-xl border border-[#202923] bg-white px-4 py-2 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-          >
-            {t.common.listen}
-          </button>
+        <div>
+          <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
+            {t.security.badgeBoxTitle}
+          </h2>
+          <p className="mt-1 text-[16px] text-[#4B584F]">{t.security.badgeBoxHint}</p>
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2.5">
@@ -396,10 +357,7 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
               <button
                 key={badgeOption}
                 type="button"
-                onClick={() => {
-                  onChangeVolunteerBadgeId(badgeOption);
-                  speakOnTap(badgeOption);
-                }}
+                onClick={() => onChangeVolunteerBadgeId(badgeOption)}
                 className={`min-h-[44px] rounded-xl border px-4 py-2 text-[15px] font-bold transition-colors cursor-pointer ${
                   active
                     ? 'border-[#202923] bg-[#202923] text-white'
@@ -564,24 +522,14 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
           <form onSubmit={handleSubmit} className="mt-6 space-y-5">
             {/* Question 1 */}
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="emergency-title" className="text-[17px] font-bold text-[#202923]">
-                  {t.volunteer.q1Label}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => speakNow(t.volunteer.q1Help)}
-                  className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                >
-                  {t.common.listen}
-                </button>
-              </div>
+              <label htmlFor="emergency-title" className="block text-[17px] font-bold text-[#202923]">
+                {t.volunteer.q1Label}
+              </label>
               <input
                 id="emergency-title"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                onFocus={() => speakOnTap(t.volunteer.q1Help)}
                 placeholder={t.volunteer.q1Placeholder}
                 className="mt-2 w-full min-h-[50px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/50 px-4 py-3 text-[16px] text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:bg-white focus:outline-none"
               />
@@ -589,24 +537,14 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
 
             {/* Question 2 */}
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="emergency-desc" className="text-[17px] font-bold text-[#202923]">
-                  {t.volunteer.q2Label}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => speakNow(t.volunteer.q2Help)}
-                  className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                >
-                  {t.common.listen}
-                </button>
-              </div>
+              <label htmlFor="emergency-desc" className="block text-[17px] font-bold text-[#202923]">
+                {t.volunteer.q2Label}
+              </label>
               <textarea
                 id="emergency-desc"
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                onFocus={() => speakOnTap(t.volunteer.q2Help)}
                 placeholder={t.volunteer.q2Placeholder}
                 className="mt-2 w-full rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/50 px-4 py-3 text-[16px] text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:bg-white focus:outline-none"
               />
@@ -615,21 +553,12 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
             {/* Question 3: Where Are You */}
             <div className="space-y-3 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label htmlFor="zone-select" className="text-[17px] font-bold text-[#202923]">
-                    {t.volunteer.q3Label}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => speakNow(t.volunteer.q3Help)}
-                    className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                  >
-                    {t.common.listen}
-                  </button>
-                </div>
+                <label htmlFor="zone-select" className="text-[17px] font-bold text-[#202923]">
+                  {t.volunteer.q3Label}
+                </label>
                 <button
                   type="button"
-                  onClick={() => handleGetGps(false)}
+                  onClick={() => handleGetGps()}
                   disabled={gpsLoading}
                   className="min-h-[48px] rounded-xl bg-[#202923] px-4 py-2.5 text-[15px] font-bold text-white transition-colors hover:bg-[#313E36] disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
@@ -661,7 +590,6 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
                   setLocationEditedManually(true);
                   setCustomLocationText(e.target.value);
                 }}
-                onFocus={() => speakOnTap(t.volunteer.q3Help)}
                 placeholder={t.volunteer.q3Placeholder}
                 className="w-full min-h-[50px] rounded-xl border border-[#E3E5DF] bg-white px-4 py-2.5 text-[16px] text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:outline-none"
               />
@@ -674,16 +602,7 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
             {/* Question 4 & Question 5 */}
             <div className="space-y-5">
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[17px] font-bold text-[#202923]">{t.volunteer.q4Label}</span>
-                  <button
-                    type="button"
-                    onClick={() => speakNow(t.volunteer.q4Help)}
-                    className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                  >
-                    {t.common.listen}
-                  </button>
-                </div>
+                <span className="block text-[17px] font-bold text-[#202923]">{t.volunteer.q4Label}</span>
                 <div
                   className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
                   role="radiogroup"
@@ -698,10 +617,7 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        onClick={() => {
-                          setUrgency(opt.value);
-                          speakOnTap(`${t.volunteer.urgencyWord}: ${localizedLabel}`);
-                        }}
+                        onClick={() => setUrgency(opt.value)}
                         className={`min-h-[52px] rounded-xl border px-3 py-2.5 text-[16px] font-bold transition-colors cursor-pointer ${
                           active
                             ? opt.activeClass
@@ -716,26 +632,13 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
               </div>
 
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="people-count" className="text-[17px] font-bold text-[#202923]">
-                    {t.volunteer.q5Label}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => speakNow(t.volunteer.q5Help)}
-                    className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                  >
-                    {t.common.listen}
-                  </button>
-                </div>
+                <label htmlFor="people-count" className="block text-[17px] font-bold text-[#202923]">
+                  {t.volunteer.q5Label}
+                </label>
                 <div className="mt-2.5 flex max-w-xs items-center rounded-xl border border-[#E3E5DF] bg-white">
                   <button
                     type="button"
-                    onClick={() => {
-                      const next = Math.max(1, peopleAffected - 1);
-                      setPeopleAffected(next);
-                      speakOnTap(`${next} ${t.volunteer.peopleNeedHelp}`);
-                    }}
+                    onClick={() => setPeopleAffected(Math.max(1, peopleAffected - 1))}
                     className="h-[52px] w-24 rounded-l-xl border-r border-[#E3E5DF] bg-[#F3F2ED] text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
                   >
                     {t.volunteer.less}
@@ -751,11 +654,7 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      const next = peopleAffected + 1;
-                      setPeopleAffected(next);
-                      speakOnTap(`${next} ${t.volunteer.peopleNeedHelp}`);
-                    }}
+                    onClick={() => setPeopleAffected(peopleAffected + 1)}
                     className="h-[52px] w-24 rounded-r-xl border-l border-[#E3E5DF] bg-[#F3F2ED] text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
                   >
                     {t.volunteer.more}
@@ -806,65 +705,40 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
               type="submit"
               className="min-h-[56px] w-full rounded-xl bg-[#526B59] px-6 py-3.5 text-[18px] font-bold text-white transition-colors hover:bg-[#425848] active:scale-[0.99] cursor-pointer"
             >
-              {isEffectivelyOffline ? t.volunteer.submitOffline : t.volunteer.submitOnline}
+              {t.volunteer.submitOnline}
             </button>
           </form>
         </section>
 
-        {/* Right Column: Connection Path + Quick Link to Outbox + Offline Safety */}
+        {/* Right Column: Delivery Status + Quick Link to Outbox + Offline Safety */}
         <section className="space-y-6 lg:col-span-5">
-          {/* Connection Path Check */}
+          {/* Direct Delivery Status */}
           <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
             <h2 className="text-[19px] font-bold text-[#202923]">
-              {t.volunteer.sendingFromPhone}
+              {t.overview.statNetworkStatus}
             </h2>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {(['node-a', 'node-b'] as const).map((nid) => (
-                <button
-                  key={nid}
-                  type="button"
-                  onClick={() => {
-                    setSourceNodeId(nid);
-                    speakOnTap(nid === 'node-a' ? t.volunteer.phoneA : t.volunteer.phoneB);
-                  }}
-                  className={`min-h-[46px] flex-1 rounded-xl border px-4 py-2 text-[15px] font-bold transition-colors cursor-pointer ${
-                    sourceNodeId === nid
-                      ? 'border-[#202923] bg-[#202923] text-white'
-                      : 'border-[#E3E5DF] bg-[#F3F2ED] text-[#202923] hover:bg-[#E7E9E2]'
-                  }`}
-                >
-                  {nid === 'node-a' ? t.volunteer.phoneA : t.volunteer.phoneB}
-                </button>
-              ))}
+            <div className="mt-3 flex flex-wrap items-center gap-2.5">
+              <span
+                className={`inline-block rounded-lg px-3.5 py-1.5 text-[15px] font-bold text-white ${
+                  isEffectivelyOffline ? 'bg-[#A94D48]' : 'bg-[#526B59]'
+                }`}
+              >
+                {isEffectivelyOffline ? t.common.statusOffline : t.common.statusOnline}
+              </span>
+              {isEffectivelyOffline && (
+                <span className="text-[14px] font-semibold text-[#A94D48]">
+                  {t.volunteer.noSignalPath}
+                </span>
+              )}
             </div>
-
-            <div
-              className={`mt-4 rounded-xl border px-4 py-3 text-[15px] font-bold ${
-                liveRoute
-                  ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]'
-                  : 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
-              }`}
-            >
-              {liveRoute
-                ? `${t.volunteer.connectedPath} ${liveRoute
-                    .map((id) => t.network.nodeLabels[id]?.short ?? id)
-                    .join(' -> ')}`
-                : t.volunteer.noSignalPath}
-            </div>
-
-            <button
-              type="button"
-              onClick={onOpenNetworkMap}
-              className="mt-3 min-h-[46px] w-full rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
-            >
-              {t.volunteer.checkConnectionMap}
-            </button>
           </div>
 
           {/* Quick Jump to Saved Reports & All-Volunteer Updates */}
           <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
             <h2 className="text-[19px] font-bold text-[#202923]">{t.common.navOutbox}</h2>
-            <p className="mt-1 text-[15px] text-[#4B584F]">{t.volunteer.outboxSubtitle}</p>
+            {t.volunteer.outboxSubtitle && (
+              <p className="mt-1 text-[15px] text-[#4B584F]">{t.volunteer.outboxSubtitle}</p>
+            )}
 
             <div className="mt-4 grid grid-cols-2 gap-3">
               <div className="rounded-xl border border-[#E7CFA7] bg-[#FDF7EE] p-3.5">
@@ -898,6 +772,30 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
           />
         </section>
       </div>
+
+      {/* Volunteer 4-Digit PIN Modal */}
+      {pendingSubmitDraft && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.security.volunteerPinTitle}
+          onClick={() => setPendingSubmitDraft(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border-2 border-[#202923] bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PinKeypad
+              title={t.security.volunteerPinTitle}
+              demoHint={t.security.volunteerPinDemoHint}
+              expectedPin={VOLUNTEER_PIN}
+              onSuccess={handleConfirmVolunteerPin}
+              onCancel={() => setPendingSubmitDraft(null)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

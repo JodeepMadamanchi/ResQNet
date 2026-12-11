@@ -20,21 +20,7 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
   onDismiss,
   compact = false,
 }) => {
-  const {t, speakNow, speakOnTap} = useI18n();
-
-  const handleListenAll = () => {
-    const stepsSpeech = FLOOD_SAFETY_INSTRUCTIONS.map((item, idx) => {
-      const s = t.safety.steps[item.id];
-      return `${idx + 1}. ${s.title}. ${s.detail}`;
-    }).join(' ');
-    const helplinesSpeech = EMERGENCY_HELPLINES.map((line) => {
-      const h = t.safety.helplines[line.id];
-      return `${h.agency}: ${line.number}.`;
-    }).join(' ');
-    speakNow(
-      `${t.safety.title}. ${t.speech.safetyIntro} ${stepsSpeech} ${t.safety.helplinesHeading}. ${helplinesSpeech}`,
-    );
-  };
+  const {t} = useI18n();
 
   return (
     <section
@@ -57,27 +43,17 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleListenAll}
-            className="min-h-[44px] rounded-xl bg-[#526B59] px-4 py-2 text-[15px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
-          >
-            {t.common.listen}
-          </button>
-          {onDismiss && (
+        {onDismiss && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                speakOnTap(t.safety.hideBtn);
-                onDismiss();
-              }}
+              onClick={onDismiss}
               className="min-h-[44px] shrink-0 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
             >
               {t.safety.hideBtn}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div className={`mt-6 grid gap-6 ${compact ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'}`}>
@@ -129,13 +105,6 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
                     <div className="flex flex-wrap items-center gap-2 shrink-0 sm:flex-col sm:items-end">
                       <button
                         type="button"
-                        onClick={() => speakNow(`${localized.title}. ${localized.detail}`)}
-                        className="min-h-[42px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
-                      >
-                        {t.common.listen}
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => onToggleCheck(item.id)}
                         className={`min-h-[42px] rounded-xl border px-3.5 py-1.5 text-[14px] font-bold whitespace-nowrap cursor-pointer ${
                           checked
@@ -157,7 +126,11 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
           <h3 className="text-[18px] font-bold text-[#202923]">{t.safety.helplinesHeading}</h3>
           <div className="mt-3 space-y-3">
             {EMERGENCY_HELPLINES.map((line) => {
-              const localizedLine = t.safety.helplines[line.id];
+              const localizedLine = t.safety.helplines[line.id] ?? {
+                agency: line.agency,
+                coverage: line.coverage,
+              };
+              const dialTargets = line.dialNumbers ?? [{display: line.number, tel: line.number}];
               return (
                 <div
                   key={line.id}
@@ -171,24 +144,15 @@ export const OfflineSafetyCard: React.FC<OfflineSafetyCardProps> = ({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        speakNow(
-                          `${localizedLine.agency}. ${t.safety.callWord} ${line.number}. ${localizedLine.coverage}`,
-                        )
-                      }
-                      className="min-h-[44px] rounded-xl border border-[#202923] bg-white px-4 py-2 text-[14px] font-bold text-[#202923] hover:bg-[#E7E9E2] whitespace-nowrap cursor-pointer"
-                    >
-                      {t.common.listen}
-                    </button>
-                    <a
-                      href={`tel:${line.number}`}
-                      onClick={() => speakOnTap(`${t.safety.callWord} ${line.number}`)}
-                      className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-[#A94D48] px-4 py-2 font-mono text-[16px] font-bold text-white tabular-nums transition-colors hover:bg-[#903F3B] whitespace-nowrap"
-                    >
-                      {t.safety.callWord} {line.number}
-                    </a>
+                    {dialTargets.map((target) => (
+                      <a
+                        key={target.tel}
+                        href={`tel:${target.tel}`}
+                        className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-[#A94D48] px-4 py-2 font-mono text-[16px] font-bold text-white tabular-nums transition-colors hover:bg-[#903F3B] whitespace-nowrap"
+                      >
+                        {t.safety.callWord} {target.display}
+                      </a>
+                    ))}
                   </div>
                 </div>
               );

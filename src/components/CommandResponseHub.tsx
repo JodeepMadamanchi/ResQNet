@@ -1,8 +1,7 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {formatTemplate, useI18n} from '../contexts/I18nContext';
 import {FLOOD_ZONES, RESCUE_UNITS} from '../data/safetyAndZones';
-import {localizeRoutePath} from '../lib/routeLocalize';
-import {verifyReportSeal} from '../lib/security';
+import {MANAGER_PASSCODE, verifyReportSeal} from '../lib/security';
 import {
   calculatePriorityScore,
   deduplicateReports,
@@ -11,6 +10,7 @@ import {
   isReportStale,
 } from '../lib/storage';
 import {DisasterReport, DispatchStatus, PriorityEvaluation, UrgencyLevel} from '../types/resqnet';
+import {PinKeypad} from './PinKeypad';
 import {VoiceClipPlayer} from './VoiceClipPlayer';
 
 interface CommandResponseHubProps {
@@ -44,7 +44,7 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
   onAssignUnit,
   onUpdateDispatchStatus,
 }) => {
-  const {t, speakNow, speakOnTap, localizeReport} = useI18n();
+  const {t, localizeReport} = useI18n();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [urgencyFilter, setUrgencyFilter] = useState<'all' | UrgencyLevel>('all');
@@ -52,8 +52,6 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
   const [sortMode, setSortMode] = useState<SortMode>('priority');
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [passcodeInput, setPasscodeInput] = useState('');
-  const [passcodeError, setPasscodeError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30000);
@@ -77,18 +75,6 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
   const queuedCount = reports.filter(
     (r) => r.syncStatus !== 'Sent' && !r.tamperDetected,
   ).length;
-
-  const handlePasscodeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const ok = onUnlockManager(passcodeInput);
-    if (ok) {
-      setPasscodeInput('');
-      setPasscodeError(null);
-    } else {
-      setPasscodeError(t.security.wrongPasscodeError);
-      speakNow(t.security.wrongPasscodeError);
-    }
-  };
 
   const totalDuplicatesBlocked = useMemo(
     () => deliveredReports.reduce((sum, r) => sum + (r.duplicateAttempts ?? 0), 0),
@@ -227,29 +213,45 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
     });
   };
 
+  if (!managerUnlocked) {
+    return (
+      <div className="flex min-h-[65vh] items-center justify-center py-8">
+        <section
+          aria-label={t.security.managerPinTitle}
+          className="w-full max-w-md rounded-2xl border-2 border-[#202923] bg-white p-6 sm:p-8 shadow-sm"
+        >
+          <PinKeypad
+            title={t.security.managerPinTitle}
+            demoHint={t.security.managerPinDemoHint}
+            expectedPin={MANAGER_PASSCODE}
+            onSuccess={() => onUnlockManager(MANAGER_PASSCODE)}
+          />
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Main Rescue Manager Page Heading */}
-      <section className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-[#E3E5DF] bg-white p-6 sm:p-7">
-        <div className="max-w-2xl">
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+        <div>
           <h1 className="text-[28px] sm:text-[32px] font-bold leading-tight text-[#202923]">
             {t.manager.screenTitle}
           </h1>
-          <p className="mt-1.5 text-[16px] leading-relaxed text-[#4B584F]">
-            {t.manager.screenSubtitle}
-          </p>
+          {t.manager.screenSubtitle && (
+            <p className="mt-1 text-[16px] leading-relaxed text-[#4B584F]">
+              {t.manager.screenSubtitle}
+            </p>
+          )}
         </div>
 
         <button
           type="button"
-          onClick={() =>
-            speakNow(
-              `${t.manager.screenTitle}. ${t.manager.screenSubtitle}. ${counts.activePeople} ${t.manager.kpiPeople}. ${counts.unassigned} ${t.manager.kpiUnassigned}.`,
-            )
-          }
-          className="min-h-[46px] rounded-xl border-2 border-[#202923] bg-white px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
+          onClick={onLockManager}
+          className="min-h-[44px] rounded-xl bg-[#202923] px-4 py-2 text-[15px] font-bold text-white transition-colors hover:bg-[#313E36] whitespace-nowrap cursor-pointer"
         >
-          {t.common.listen}
+          {t.security.lockPortalBtn}
         </button>
       </section>
 
@@ -259,26 +261,13 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
           role="alert"
           className="rounded-2xl border-2 border-[#A94D48] bg-[#FBF2F1] p-5 sm:p-6"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-[21px] font-bold text-[#A94D48]">
-                {t.security.tamperBlockedBannerTitle}
-              </h2>
-              <p className="mt-1 text-[16px] text-[#202923]">
-                {t.security.tamperBlockedBannerDesc}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                speakNow(
-                  `${t.security.tamperBlockedBannerTitle}. ${t.security.tamperBlockedBannerDesc}`,
-                )
-              }
-              className="min-h-[42px] rounded-xl border border-[#A94D48] bg-white px-4 py-1.5 text-[14px] font-bold text-[#A94D48] hover:bg-[#F5E1DF] cursor-pointer"
-            >
-              {t.common.listen}
-            </button>
+          <div>
+            <h2 className="text-[21px] font-bold text-[#A94D48]">
+              {t.security.tamperBlockedBannerTitle}
+            </h2>
+            <p className="mt-1 text-[16px] text-[#202923]">
+              {t.security.tamperBlockedBannerDesc}
+            </p>
           </div>
 
           <div className="mt-3 space-y-2">
@@ -318,90 +307,7 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
         </section>
       )}
 
-      {/* 4-Digit Manager Passcode Lock Box */}
-      {!managerUnlocked ? (
-        <section className="rounded-2xl border-2 border-[#202923] bg-white p-5 sm:p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
-                {t.security.managerLockTitle}
-              </h2>
-              <p className="mt-1 text-[16px] text-[#4B584F]">{t.security.managerLockSubtitle}</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-3.5 py-2 text-[14px] font-bold text-[#202923]">
-                {t.security.demoPasscodeHint}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  speakNow(
-                    `${t.security.managerLockTitle}. ${t.security.managerLockSubtitle} ${t.security.demoPasscodeHint}`,
-                  )
-                }
-                className="min-h-[42px] rounded-xl border border-[#202923] bg-white px-4 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-              >
-                {t.common.listen}
-              </button>
-            </div>
-          </div>
 
-          <form
-            onSubmit={handlePasscodeSubmit}
-            className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
-          >
-            <div className="flex-1 sm:max-w-xs">
-              <label
-                htmlFor="manager-passcode-input"
-                className="block text-[16px] font-bold text-[#202923]"
-              >
-                {t.security.passcodeInputLabel}
-              </label>
-              <input
-                id="manager-passcode-input"
-                type="password"
-                inputMode="numeric"
-                maxLength={4}
-                value={passcodeInput}
-                onChange={(e) => {
-                  setPasscodeInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                  setPasscodeError(null);
-                }}
-                placeholder={t.security.passcodePlaceholder}
-                className="mt-2 w-full min-h-[52px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 px-4 py-2.5 font-mono text-[20px] font-bold tracking-widest text-[#202923] placeholder:text-[15px] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#718477] focus:border-[#526B59] focus:bg-white focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="min-h-[52px] rounded-xl bg-[#526B59] px-6 py-3 text-[16px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
-            >
-              {t.security.unlockBtn}
-            </button>
-          </form>
-
-          {passcodeError && (
-            <p
-              role="alert"
-              className="mt-3 rounded-xl border border-[#E3B8B5] bg-[#FBF2F1] px-4 py-2.5 text-[15px] font-bold text-[#A94D48]"
-            >
-              {passcodeError}
-            </p>
-          )}
-        </section>
-      ) : (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C3D3C7] bg-[#EDF3EE] px-5 py-4">
-          <span className="text-[16px] font-bold text-[#354B3C]">
-            {t.security.unlockedStatusBadge}
-          </span>
-          <button
-            type="button"
-            onClick={onLockManager}
-            className="min-h-[44px] rounded-xl border border-[#202923] bg-white px-4 py-2 text-[14px] font-bold text-[#202923] transition-colors hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
-          >
-            {t.security.lockBtn}
-          </button>
-        </section>
-      )}
 
       {/* 4-Column Summary Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -515,10 +421,7 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
                   return (
                     <g
                       key={report.id}
-                      onClick={() => {
-                        setSelectedReportId(report.id);
-                        speakOnTap(localizeReport(report).title);
-                      }}
+                      onClick={() => setSelectedReportId(report.id)}
                       className="cursor-pointer"
                     >
                       {isSelected && (
@@ -595,10 +498,7 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
                 return (
                   <li
                     key={report.id}
-                    onClick={() => {
-                      setSelectedReportId(report.id);
-                      speakOnTap(loc.title);
-                    }}
+                    onClick={() => setSelectedReportId(report.id)}
                     className="p-3.5 text-[14px] cursor-pointer hover:bg-white transition-colors first:rounded-t-xl last:rounded-b-xl"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -640,27 +540,14 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
 
         {/* Right Column: Rescue Manager Priority Queue */}
         <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6 lg:col-span-7">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
-                {t.manager.screenTitle}
-              </h2>
-              <p className="mt-1 text-[15px] text-[#4B584F]">{t.manager.screenSubtitle}</p>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
+              {t.manager.screenTitle}
+            </h2>
             <select
               aria-label={t.manager.sortPriority}
               value={sortMode}
-              onChange={(e) => {
-                const mode = e.target.value as SortMode;
-                setSortMode(mode);
-                const lbl =
-                  mode === 'priority'
-                    ? t.manager.sortPriority
-                    : mode === 'written-oldest'
-                      ? t.manager.sortOldest
-                      : t.manager.sortNewest;
-                speakOnTap(lbl);
-              }}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
               className="min-h-[46px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-3.5 text-[14px] font-bold text-[#202923] focus:border-[#526B59] focus:outline-none"
             >
               <option value="priority">{t.manager.sortPriority}</option>
@@ -683,10 +570,7 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => {
-                    setQuickTab(tab.id);
-                    speakOnTap(tab.label);
-                  }}
+                  onClick={() => setQuickTab(tab.id)}
                   className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-[14px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? tab.id === 'stale'
@@ -716,15 +600,7 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
             <select
               aria-label={t.manager.allUrgencyLevels}
               value={urgencyFilter}
-              onChange={(e) => {
-                const val = e.target.value as 'all' | UrgencyLevel;
-                setUrgencyFilter(val);
-                speakOnTap(
-                  val === 'all'
-                    ? t.manager.allUrgencyLevels
-                    : t.volunteer.urgencyLabels[val],
-                );
-              }}
+              onChange={(e) => setUrgencyFilter(e.target.value as 'all' | UrgencyLevel)}
               className="min-h-[48px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-3.5 text-[14px] font-bold text-[#202923] sm:col-span-4 focus:border-[#526B59] focus:outline-none"
             >
               <option value="all">{t.manager.allUrgencyLevels}</option>
@@ -747,25 +623,16 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
                 const receivedIso =
                   report.receivedAt ?? report.lastAttemptAt ?? report.createdAt;
                 const localized = localizeReport(report);
-                const localizedRoute = localizeRoutePath(report.routePath, t);
                 const localizedPriorityWhy = formatLocalizedPriorityExplanation(report, priority);
                 const localizedPriorityLabel = t.volunteer.urgencyLabels[priority.label];
-                const localizedAssignedTeam = report.assignedUnit
-                  ? t.manager.units[report.assignedUnit] ?? report.assignedUnit
-                  : t.manager.noTeamYetWord;
-
                 const priorityBadgeClass =
                   priority.label === 'Critical'
                     ? 'border-[#E3B8B5] bg-[#FBF2F1] text-[#A94D48]'
-                    : priority.label === 'High' || priority.label === 'Medium'
+                    : priority.label === 'High'
                       ? 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
-                      : 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]';
-
-                const clockWarningSpeech = report.clockMismatch
-                  ? ` ${t.security.clockMismatchBadge}.`
-                  : '';
-                const cardSpeech = `${localized.title}. ${localized.description}. ${t.manager.locationWord} ${localized.locationText}. ${report.peopleAffected} ${t.manager.peopleAffectedWord}. ${t.manager.priorityWord} ${priority.score}, ${localizedPriorityLabel}. ${localizedPriorityWhy} ${t.manager.assignedTeamWord} ${localizedAssignedTeam}.${clockWarningSpeech}`;
-
+                      : priority.label === 'Medium'
+                        ? 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
+                        : 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]';
                 return (
                   <article
                     key={report.id}
@@ -797,23 +664,11 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakNow(cardSpeech);
-                          }}
-                          className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
-                        >
-                          {t.common.listen}
-                        </button>
-                        <span
-                          className={`rounded-lg border px-3 py-1 font-mono text-[14px] font-bold tabular-nums ${priorityBadgeClass}`}
-                        >
-                          {t.manager.priorityWord} {priority.score} · {localizedPriorityLabel}
-                        </span>
-                      </div>
+                      <span
+                        className={`rounded-lg border px-3 py-1 font-mono text-[14px] font-bold tabular-nums ${priorityBadgeClass}`}
+                      >
+                        {t.manager.priorityWord} {priority.score} · {localizedPriorityLabel}
+                      </span>
                     </div>
 
                     <h3 className="mt-2.5 text-[19px] font-bold text-[#202923]">
@@ -879,12 +734,6 @@ export const CommandResponseHub: React.FC<CommandResponseHubProps> = ({
                           {t.manager.receivedLabel} {formatReportTime(receivedIso)}
                         </span>
                       </div>
-                      <p className="font-mono text-[14px] font-semibold text-[#202923]">
-                        {t.manager.routeTaken}{' '}
-                        {localizedRoute.length > 0
-                          ? localizedRoute.join(' -> ')
-                          : report.deliveryChannel}
-                      </p>
                     </div>
 
                     <div

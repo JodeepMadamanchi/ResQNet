@@ -1,6 +1,7 @@
 import {DisasterReport} from '../types/resqnet';
 
 export const DEFAULT_VOLUNTEER_BADGE = 'Volunteer #101 — Ravi';
+export const VOLUNTEER_PIN = '1111';
 export const MANAGER_PASSCODE = '1234';
 export const SPAM_WINDOW_MS = 10_000;
 export const SPAM_MAX_REPORTS = 3;
