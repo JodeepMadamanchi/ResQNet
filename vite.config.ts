@@ -25,8 +25,8 @@ export default defineConfig(() => {
           short_name: 'ResQNet',
           description:
             'Offline-first disaster field reporting, triage response hub, and resilient emergency communication simulator.',
-          theme_color: '#0F172A',
-          background_color: '#F8FAFC',
+          theme_color: '#3E2723',
+          background_color: '#FFFFFF',
           display: 'standalone',
           start_url: '/',
           scope: '/',

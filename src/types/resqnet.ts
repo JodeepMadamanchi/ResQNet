@@ -1,14 +1,14 @@
 export type UrgencyLevel = 'Low' | 'Medium' | 'High' | 'Critical';
 
-export type SyncStatus = 'Pending' | 'Sent' | 'Failed';
+export type SyncStatus = 'Pending' | 'Sending' | 'Sent' | 'Failed';
 
-export type DispatchStatus = 'Unassigned' | 'Dispatched' | 'Resolved';
+export type DispatchStatus = 'Unassigned' | 'Assigned' | 'In Progress' | 'Resolved';
 
 export type NetworkSimMode = 'online' | 'weak' | 'offline';
 
-export type MeshProtocol = 'cellular' | 'lora-mesh' | 'dtn-carry';
+export type SourceNodeId = 'node-a' | 'node-b';
 
-export type DeliveryChannel = 'Direct IP' | 'Auto-Sync' | 'SMS Fallback' | 'Mesh Relay';
+export type DeliveryChannel = 'Direct Line' | 'Relay Detour' | 'Auto-Forward' | 'SMS Backup';
 
 export interface GeoCoordinates {
   lat: number;
@@ -16,8 +16,17 @@ export interface GeoCoordinates {
   accuracy?: number;
 }
 
+export interface VoiceClipAttachment {
+  dataUrl: string;
+  mimeType: string;
+  durationSec: number;
+  transcript?: string;
+  recordedAt: string;
+}
+
 export interface DisasterReport {
   id: string;
+  volunteerBadgeId?: string;
   title: string;
   description: string;
   locationText: string;
@@ -26,13 +35,51 @@ export interface DisasterReport {
   urgency: UrgencyLevel;
   peopleAffected: number;
   createdAt: string;
+  receivedAt?: string;
+  statusUpdatedAt?: string;
   syncStatus: SyncStatus;
   dispatchStatus: DispatchStatus;
   assignedUnit?: string;
+  sourceNodeId: SourceNodeId;
+  routePath?: string[];
   deliveryChannel: DeliveryChannel;
   lastAttemptAt?: string;
   retryCount: number;
+  duplicateAttempts?: number;
   isLocalSubmission: boolean;
+  voiceClip?: VoiceClipAttachment;
+  securitySeal?: string;
+  tamperDetected?: boolean;
+  tamperedAt?: string;
+  clockMismatch?: boolean;
+}
+
+export interface FieldUpdateItem {
+  reportId: string;
+  volunteerBadgeId?: string;
+  title: string;
+  description: string;
+  locationText: string;
+  zoneId: string;
+  peopleAffected: number;
+  urgency: UrgencyLevel;
+  dispatchStatus: DispatchStatus;
+  assignedUnit?: string;
+  voiceClip?: VoiceClipAttachment;
+  securitySeal?: string;
+  clockMismatch?: boolean;
+  updatedAt: string;
+  updateKind: 'delivered' | 'assigned' | 'status';
+}
+
+export interface PriorityEvaluation {
+  score: number;
+  label: UrgencyLevel;
+  explanation: string;
+  urgencyPoints: number;
+  peoplePoints: number;
+  agePoints: number;
+  ageMinutes: number;
 }
 
 export interface SafetyChecklistItem {
@@ -55,29 +102,40 @@ export interface FloodZoneOption {
   id: string;
   label: string;
   sector: string;
-  x: number; // 0-100 SVG coordinate for tactical map
-  y: number; // 0-100 SVG coordinate for tactical map
+  x: number;
+  y: number;
 }
 
-export interface MeshNode {
-  id: string;
+export interface NetworkNode {
+  id: 'node-a' | 'node-b' | 'node-c' | 'node-d' | 'node-e';
+  shortLabel: string;
   label: string;
-  role: 'volunteer' | 'tower' | 'repeater' | 'drone' | 'gateway' | 'hq';
-  x: number; // percentage 0-100 on canvas
-  y: number; // percentage 0-100 on canvas
+  role: 'volunteer' | 'relay' | 'hq';
+  x: number;
+  y: number;
   online: boolean;
-  batteryPct: number;
-  range: number; // percentage radius on canvas
 }
 
-export interface MeshHopLog {
+export interface NetworkLink {
+  id: string;
+  from: NetworkNode['id'];
+  to: NetworkNode['id'];
+  label: string;
+  online: boolean;
+}
+
+export interface SimConditions {
+  delayMs: number;
+  packetLossPct: number;
+}
+
+export interface DeliveryAttemptLog {
   id: string;
   timestamp: string;
   reportId: string;
-  protocol: MeshProtocol;
+  reportTitle: string;
   path: string[];
   delivered: boolean;
-  latencyMs: number;
-  rssiDbm: number;
-  note: string;
+  reason: string;
+  delayMs: number;
 }

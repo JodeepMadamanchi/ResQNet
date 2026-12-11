@@ -1,376 +1,327 @@
-import React, {useMemo, useState} from 'react';
+import React, {useMemo} from 'react';
+import {useI18n} from '../contexts/I18nContext';
+import {localizeRoutePath} from '../lib/routeLocalize';
+import {findRouteToCoordinator, formatReportTime} from '../lib/storage';
 import {
-  Activity,
-  Power,
-  Radio,
-  RotateCcw,
-  Send,
-  Smartphone,
-  TowerControl,
-  WifiOff,
-} from 'lucide-react';
-import {formatReportTime} from '../lib/storage';
-import {
+  DeliveryAttemptLog,
   DisasterReport,
-  MeshHopLog,
-  MeshNode,
-  MeshProtocol,
+  NetworkLink,
+  NetworkNode,
+  NetworkSimMode,
+  SimConditions,
+  SourceNodeId,
 } from '../types/resqnet';
 
 interface MeshCommSimulatorProps {
-  nodes: MeshNode[];
-  logs: MeshHopLog[];
+  nodes: NetworkNode[];
+  links: NetworkLink[];
+  networkMode: NetworkSimMode;
+  browserOnline: boolean;
+  simConditions: SimConditions;
+  logs: DeliveryAttemptLog[];
   reports: DisasterReport[];
-  selectedReportIdForRelay: string | null;
-  onToggleNode: (nodeId: string) => void;
-  onResetNodes: () => void;
-  onSimulateTransmit: (params: {
-    protocol: MeshProtocol;
+  activeTransit: {
     reportId: string;
-    path: string[];
-    delivered: boolean;
-    latencyMs: number;
-    rssiDbm: number;
-    note: string;
-  }) => void;
-}
-
-function distance(a: MeshNode, b: MeshNode): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function findMeshRoute(nodes: MeshNode[], protocol: MeshProtocol): string[] | null {
-  const start = nodes.find((n) => n.id === 'vol-field');
-  const end = nodes.find((n) => n.id === 'command-hq');
-  if (!start || !end || !start.online || !end.online) return null;
-
-  if (protocol === 'cellular') {
-    const tower = nodes.find((n) => n.id === 'cell-tower');
-    if (tower && tower.online) {
-      return [start.id, tower.id, end.id];
-    }
-    return null;
-  }
-
-  // BFS shortest path across surviving mesh nodes (skipping cell tower unless needed, or using repeaters/drones/gateways)
-  const activeNodes = nodes.filter((n) => n.online && n.role !== 'tower');
-  const queue: string[][] = [[start.id]];
-  const visited = new Set<string>([start.id]);
-
-  while (queue.length > 0) {
-    const path = queue.shift()!;
-    const currentId = path[path.length - 1];
-    if (currentId === end.id) {
-      return path;
-    }
-    const currentNode = activeNodes.find((n) => n.id === currentId);
-    if (!currentNode) continue;
-
-    for (const candidate of activeNodes) {
-      if (visited.has(candidate.id)) continue;
-      const dist = distance(currentNode, candidate);
-      const effectiveRange = Math.max(currentNode.range, candidate.range);
-      if (dist <= effectiveRange) {
-        visited.add(candidate.id);
-        queue.push([...path, candidate.id]);
-      }
-    }
-  }
-
-  // DTN store-and-carry fallback: a rescue drone/boat bridges any remaining gap
-  if (protocol === 'dtn-carry') {
-    const relayNodes = activeNodes.filter((n) => n.id !== start.id && n.id !== end.id);
-    if (relayNodes.length > 0) {
-      return [start.id, relayNodes[0].id, end.id];
-    }
-    return [start.id, end.id];
-  }
-
-  return null;
+    path: NetworkNode['id'][];
+    stepIndex: number;
+  } | null;
+  onChangeNetworkMode: (mode: NetworkSimMode) => void;
+  onChangeSimConditions: (next: SimConditions) => void;
+  onToggleNode: (nodeId: NetworkNode['id']) => void;
+  onToggleLink: (linkId: string) => void;
+  onResetNetwork: () => void;
+  onSendTestMessage: (sourceNode: SourceNodeId) => void;
+  onSimulateTamperedMessage: () => void;
+  onSimulateClockMismatch: () => void;
+  onGoToVolunteerForm: () => void;
 }
 
 export const MeshCommSimulator: React.FC<MeshCommSimulatorProps> = ({
   nodes,
+  links,
+  networkMode,
+  browserOnline,
+  simConditions,
   logs,
   reports,
-  selectedReportIdForRelay,
+  activeTransit,
+  onChangeNetworkMode,
+  onChangeSimConditions,
   onToggleNode,
-  onResetNodes,
-  onSimulateTransmit,
+  onToggleLink,
+  onResetNetwork,
+  onSendTestMessage,
+  onSimulateTamperedMessage,
+  onSimulateClockMismatch,
+  onGoToVolunteerForm,
 }) => {
-  const [protocol, setProtocol] = useState<MeshProtocol>('lora-mesh');
-  const [activeHopIndex, setActiveHopIndex] = useState<number>(-1);
-  const [animatingPath, setAnimatingPath] = useState<string[]>([]);
-  const [targetReportId, setTargetReportId] = useState<string>(
-    selectedReportIdForRelay ??
-      reports.find((r) => r.syncStatus !== 'Sent')?.id ??
-      'TEST-BEACON',
+  const {t, speakNow, speakOnTap} = useI18n();
+  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+  const routeA = useMemo(
+    () => findRouteToCoordinator('node-a', nodes, links, networkMode, browserOnline),
+    [nodes, links, networkMode, browserOnline],
+  );
+  const routeB = useMemo(
+    () => findRouteToCoordinator('node-b', nodes, links, networkMode, browserOnline),
+    [nodes, links, networkMode, browserOnline],
   );
 
-  const pendingReports = useMemo(
-    () => reports.filter((r) => r.syncStatus !== 'Sent'),
-    [reports],
-  );
+  const pendingReportsCount = reports.filter((r) => r.syncStatus === 'Pending').length;
+  const failedReportsCount = reports.filter((r) => r.syncStatus === 'Failed').length;
 
-  const computedRoute = useMemo(() => findMeshRoute(nodes, protocol), [nodes, protocol]);
-
-  const edges = useMemo(() => {
-    const result: {from: MeshNode; to: MeshNode}[] = [];
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i];
-        const b = nodes[j];
-        if (!a.online || !b.online) continue;
-        if (protocol === 'cellular') {
-          if (
-            (a.role === 'tower' && (b.id === 'vol-field' || b.id === 'command-hq')) ||
-            (b.role === 'tower' && (a.id === 'vol-field' || a.id === 'command-hq'))
-          ) {
-            result.push({from: a, to: b});
-          }
-        } else {
-          if (a.role === 'tower' || b.role === 'tower') continue;
-          const dist = distance(a, b);
-          if (dist <= Math.max(a.range, b.range)) {
-            result.push({from: a, to: b});
-          }
-        }
+  const isEdgeInRoute = (
+    u: NetworkNode['id'],
+    v: NetworkNode['id'],
+    route: NetworkNode['id'][] | null,
+  ) => {
+    if (!route) return false;
+    for (let i = 0; i < route.length - 1; i++) {
+      if ((route[i] === u && route[i + 1] === v) || (route[i] === v && route[i + 1] === u)) {
+        return true;
       }
     }
-    return result;
-  }, [nodes, protocol]);
+    return false;
+  };
 
-  const handleRunSimulation = () => {
-    const effectiveReportId =
-      targetReportId && (targetReportId === 'TEST-BEACON' || reports.some((r) => r.id === targetReportId))
-        ? targetReportId
-        : pendingReports[0]?.id ?? 'TEST-BEACON';
+  const formatRouteLabels = (route: NetworkNode['id'][] | null) => {
+    if (!route) return t.network.blockedText;
+    return route.map((id) => t.network.nodeLabels[id]?.full ?? id).join(' -> ');
+  };
 
-    if (!computedRoute) {
-      onSimulateTransmit({
-        protocol,
-        reportId: effectiveReportId,
-        path: ['vol-field'],
-        delivered: false,
-        latencyMs: 0,
-        rssiDbm: -128,
-        note:
-          protocol === 'cellular'
-            ? 'Direct cellular failed: 4G tower offline. Switch to LoRa Mesh or DTN Relay.'
-            : 'No multi-hop path available with current nodes offline. Enable a repeater or use DTN Store-and-Carry.',
-      });
-      return;
-    }
+  const isEffectivelyOffline = !browserOnline || networkMode === 'offline';
 
-    setAnimatingPath(computedRoute);
-    setActiveHopIndex(0);
+  const getRouteStatusWord = (route: NetworkNode['id'][] | null) => {
+    if (!route) return t.network.blockedWord;
+    return route.length === 2 ? t.network.directWord : t.network.detourActiveWord;
+  };
 
-    computedRoute.forEach((_, idx) => {
-      setTimeout(() => {
-        setActiveHopIndex(idx);
-      }, idx * 240);
-    });
+  const handleListenMapStatus = () => {
+    const stationsSummary = nodes
+      .map((n) => {
+        const name = t.network.nodeLabels[n.id]?.full ?? n.label;
+        const st = n.online ? t.speech.onWord : t.speech.offWord;
+        return `${name}: ${st}`;
+      })
+      .join('. ');
 
-    const totalMs = computedRoute.length * 240 + 100;
-    setTimeout(() => {
-      setActiveHopIndex(-1);
-      setAnimatingPath([]);
-      const hops = computedRoute.length - 1;
-      const isDtn = protocol === 'dtn-carry';
-      const latencyMs = isDtn ? 4200 + hops * 350 : hops * 145 + 60;
-      const rssiDbm = -72 - hops * 6;
-      const labelPath = computedRoute.map(
-        (id) => nodes.find((n) => n.id === id)?.label ?? id,
-      );
-      onSimulateTransmit({
-        protocol,
-        reportId: effectiveReportId,
-        path: labelPath,
-        delivered: true,
-        latencyMs,
-        rssiDbm,
-        note:
-          protocol === 'cellular'
-            ? 'Delivered over 4G cellular uplink.'
-            : isDtn
-              ? `Delivered via Delay-Tolerant Store-and-Carry (${hops} hops).`
-              : `Self-healed LoRa/BLE multi-hop mesh delivered in ${hops} hops.`,
-      });
-    }, totalMs);
+    const speech = `${t.network.mapTitle}. ${t.network.phoneAPath}: ${getRouteStatusWord(routeA)}. ${formatRouteLabels(routeA)}. ${t.network.phoneBPath}: ${getRouteStatusWord(routeB)}. ${formatRouteLabels(routeB)}. ${stationsSummary}.`;
+    speakNow(speech);
   };
 
   return (
     <div className="space-y-6">
+      {/* Page Title & Clear Software Simulation Notice */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E3E5DF] bg-white p-6 sm:p-7">
+        <div className="max-w-2xl">
+          <h1 className="text-[28px] sm:text-[32px] font-bold leading-tight text-[#202923]">
+            {t.network.mapTitle}
+          </h1>
+          <p className="mt-1.5 text-[16px] font-semibold text-[#202923]">{t.network.simTitle}</p>
+          <p className="mt-1 text-[16px] leading-relaxed text-[#4B584F]">{t.network.simDesc}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleListenMapStatus}
+            className="min-h-[48px] rounded-xl border-2 border-[#202923] bg-white px-4 py-2.5 text-[15px] font-bold text-[#202923] transition-colors hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
+          >
+            {t.common.listen}
+          </button>
+          <button
+            type="button"
+            onClick={onResetNetwork}
+            className="min-h-[48px] rounded-xl bg-[#526B59] px-5 py-2.5 text-[15px] font-bold text-white transition-colors hover:bg-[#425848] whitespace-nowrap cursor-pointer"
+          >
+            {t.network.restoreAllBtn}
+          </button>
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* Interactive Mesh Topology Canvas */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-7">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+        {/* Interactive 5-Node Connection Map */}
+        <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-xl font-semibold text-slate-950">
-                Resilient Mesh &amp; Relay Simulator (PS04)
+              <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
+                {t.network.mapTitle}
               </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Click any tower or repeater on the map to simulate infrastructure failure and test
-                self-healing routing.
-              </p>
+              <p className="mt-1 text-[16px] text-[#4B584F]">{t.network.mapSubtitle}</p>
             </div>
-            <button
-              type="button"
-              onClick={onResetNodes}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Topology</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 text-[14px] font-bold">
+              <span className="font-mono text-[#8F6325] tabular-nums">
+                {pendingReportsCount} {t.network.waitingLabel}
+              </span>
+              {failedReportsCount > 0 && (
+                <>
+                  <span className="mx-1 text-[#718477]" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono text-[#A94D48] tabular-nums">
+                    {failedReportsCount} {t.network.failedLabel}
+                  </span>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={handleListenMapStatus}
+                className="ml-1 min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+              >
+                {t.common.listen}
+              </button>
+            </div>
           </div>
 
-          {/* Protocol Selector */}
-          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {[
-              {
-                id: 'cellular' as const,
-                title: 'Direct Cellular (4G)',
-                desc: 'Single-point tower link',
-              },
-              {
-                id: 'lora-mesh' as const,
-                title: 'LoRa / BLE Multi-Hop',
-                desc: 'Routes around dead towers',
-              },
-              {
-                id: 'dtn-carry' as const,
-                title: 'Store-and-Carry (DTN)',
-                desc: 'Drone/boat ferry bridge',
-              },
-            ].map((item) => {
-              const active = protocol === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setProtocol(item.id)}
-                  className={`min-h-[54px] rounded-xl border p-3 text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <p className="text-xs font-semibold">{item.title}</p>
-                  <p className={`mt-0.5 text-[11px] ${active ? 'text-slate-300' : 'text-slate-500'}`}>
-                    {item.desc}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* SVG Network Graph */}
-          <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-950 p-3">
+          {/* Crisp SVG Map on Pure White Canvas */}
+          <div className="mt-4 overflow-hidden rounded-2xl border border-[#E3E5DF] bg-[#F3F2ED]/50 p-3">
             <svg
-              viewBox="0 0 100 90"
-              className="h-72 w-full select-none sm:h-80"
+              viewBox="0 0 100 88"
+              className="h-72 w-full rounded-xl bg-white select-none sm:h-80"
               role="img"
-              aria-label="Interactive emergency communication network graph"
+              aria-label={t.network.mapTitle}
             >
-              {/* Background grid */}
               {[20, 40, 60, 80].map((v) => (
                 <React.Fragment key={v}>
-                  <line x1={v} y1={0} x2={v} y2={90} stroke="#1E293B" strokeWidth={0.35} />
-                  <line x1={0} y1={v} x2={100} y2={v} stroke="#1E293B" strokeWidth={0.35} />
+                  <line x1={v} y1={0} x2={v} y2={88} stroke="#E3E5DF" strokeWidth={0.4} />
+                  <line x1={0} y1={v} x2={100} y2={v} stroke="#E3E5DF" strokeWidth={0.4} />
                 </React.Fragment>
               ))}
 
-              {/* Available Mesh Links */}
-              {edges.map(({from, to}) => (
-                <line
-                  key={`${from.id}-${to.id}`}
-                  x1={from.x}
-                  y1={from.y}
-                  x2={to.x}
-                  y2={to.y}
-                  stroke="#334155"
-                  strokeWidth={0.6}
-                  strokeDasharray="1.5 1.5"
-                />
-              ))}
+              {/* Clickable Connection Lines */}
+              {links.map((link) => {
+                const a = nodeMap.get(link.from);
+                const b = nodeMap.get(link.to);
+                if (!a || !b) return null;
 
-              {/* Active Computed Route */}
-              {computedRoute &&
-                computedRoute.slice(0, -1).map((id, idx) => {
-                  const a = nodes.find((n) => n.id === id);
-                  const b = nodes.find((n) => n.id === computedRoute[idx + 1]);
-                  if (!a || !b) return null;
-                  const isAnimatingEdge =
-                    animatingPath.length > 0 && idx < activeHopIndex;
-                  return (
+                const endpointsOnline = a.online && b.online && !isEffectivelyOffline;
+                const activeForA = isEdgeInRoute(link.from, link.to, routeA);
+                const activeForB = isEdgeInRoute(link.from, link.to, routeB);
+                const inTransit =
+                  activeTransit && isEdgeInRoute(link.from, link.to, activeTransit.path);
+
+                const strokeColor = !link.online
+                  ? '#A94D48'
+                  : !endpointsOnline
+                    ? '#CBD5E1'
+                    : inTransit
+                      ? '#526B59'
+                      : activeForA || activeForB
+                        ? '#526B59'
+                        : '#718477';
+
+                const midX = (a.x + b.x) / 2;
+                const midY = (a.y + b.y) / 2;
+
+                return (
+                  <g
+                    key={link.id}
+                    onClick={() => onToggleLink(link.id)}
+                    className="cursor-pointer"
+                  >
                     <line
-                      key={`route-${a.id}-${b.id}`}
                       x1={a.x}
                       y1={a.y}
                       x2={b.x}
                       y2={b.y}
-                      stroke={isAnimatingEdge ? '#22C55E' : '#F97316'}
-                      strokeWidth={isAnimatingEdge ? 1.4 : 1.0}
-                      strokeDasharray={protocol === 'dtn-carry' ? '2 1.2' : undefined}
+                      stroke="transparent"
+                      strokeWidth={7}
                     />
-                  );
-                })}
+                    <line
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      stroke={strokeColor}
+                      strokeWidth={inTransit ? 1.9 : activeForA || activeForB ? 1.35 : 0.85}
+                      strokeDasharray={link.online ? undefined : '2 2'}
+                      strokeOpacity={link.online ? 0.95 : 0.8}
+                    />
+                    <rect
+                      x={midX - 6.2}
+                      y={midY - 2.6}
+                      width={12.4}
+                      height={5.2}
+                      rx={1.5}
+                      fill={link.online ? '#EDF3EE' : '#FBF2F1'}
+                      stroke={link.online ? '#526B59' : '#A94D48'}
+                      strokeWidth={0.45}
+                    />
+                    <text
+                      x={midX}
+                      y={midY + 0.9}
+                      textAnchor="middle"
+                      fill={link.online ? '#354B3C' : '#A94D48'}
+                      fontSize="2.2"
+                      fontWeight="700"
+                      fontFamily="Inter, sans-serif"
+                    >
+                      {link.online ? t.speech.onWord : t.speech.offWord}
+                    </text>
+                  </g>
+                );
+              })}
 
-              {/* Nodes */}
+              {/* 5 Stations */}
               {nodes.map((node) => {
-                const isEndpoint = node.id === 'vol-field' || node.id === 'command-hq';
-                const isPacketHere =
-                  animatingPath[activeHopIndex] === node.id;
-                const fill = !node.online
-                  ? '#475569'
-                  : node.id === 'vol-field'
-                    ? '#EF4444'
-                    : node.id === 'command-hq'
-                      ? '#10B981'
-                      : node.role === 'tower'
-                        ? '#3B82F6'
-                        : '#F97316';
+                const isActiveTransitNode =
+                  activeTransit && activeTransit.path[activeTransit.stepIndex] === node.id;
+
+                const fillColor = !node.online
+                  ? '#A94D48'
+                  : node.role === 'hq'
+                    ? '#526B59'
+                    : node.role === 'relay'
+                      ? '#C18B42'
+                      : '#202923';
+
+                const letter = node.id.slice(-1).toUpperCase();
+                const shortName = t.network.nodeLabels[node.id]?.short ?? node.shortLabel;
 
                 return (
                   <g
                     key={node.id}
-                    onClick={() => !isEndpoint && onToggleNode(node.id)}
-                    className={isEndpoint ? 'cursor-default' : 'cursor-pointer'}
+                    onClick={() => onToggleNode(node.id)}
+                    className="cursor-pointer"
                   >
-                    {isPacketHere && (
+                    {isActiveTransitNode && (
                       <circle
                         cx={node.x}
                         cy={node.y}
-                        r={6.2}
+                        r={8}
                         fill="none"
-                        stroke="#22C55E"
-                        strokeWidth={0.9}
+                        stroke="#526B59"
+                        strokeWidth={1.1}
                       />
                     )}
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={3.5}
-                      fill={fill}
-                      stroke="#0F172A"
+                      r={5.4}
+                      fill={fillColor}
+                      stroke="#FFFFFF"
                       strokeWidth={0.8}
                     />
-                    {!node.online && (
-                      <path
-                        d={`M ${node.x - 2} ${node.y - 2} L ${node.x + 2} ${node.y + 2} M ${node.x + 2} ${node.y - 2} L ${node.x - 2} ${node.y + 2}`}
-                        stroke="#F8FAFC"
-                        strokeWidth={0.7}
-                      />
-                    )}
                     <text
                       x={node.x}
-                      y={node.y + 6.8}
+                      y={node.y + 1.5}
                       textAnchor="middle"
-                      fill={node.online ? '#E2E8F0' : '#94A3B8'}
-                      fontSize="2.7"
-                      fontFamily="Public Sans, sans-serif"
+                      fill="#FFFFFF"
+                      fontSize="4.2"
+                      fontWeight="700"
+                      fontFamily="Inter, sans-serif"
                     >
-                      {node.label} {!node.online ? '(OFF)' : ''}
+                      {letter}
+                    </text>
+                    <text
+                      x={node.x}
+                      y={node.y + 9.4}
+                      textAnchor="middle"
+                      fill={node.online ? '#202923' : '#A94D48'}
+                      fontSize="2.8"
+                      fontWeight="700"
+                      fontFamily="Inter, sans-serif"
+                    >
+                      {shortName} {node.online ? '' : `(${t.speech.offWord})`}
                     </text>
                   </g>
                 );
@@ -378,137 +329,348 @@ export const MeshCommSimulator: React.FC<MeshCommSimulatorProps> = ({
             </svg>
           </div>
 
-          {/* Interactive Node Power Toggles */}
-          <div className="mt-4">
-            <p className="text-xs font-semibold text-slate-700">
-              Infrastructure Node Controls (Tap to simulate outage or recovery)
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {nodes
-                .filter((n) => n.id !== 'vol-field' && n.id !== 'command-hq')
-                .map((node) => (
+          {/* Live Route Readouts with Listen Buttons */}
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[16px] font-bold text-[#202923]">{t.network.phoneAPath}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      speakNow(
+                        `${t.network.phoneAPath}: ${getRouteStatusWord(routeA)}. ${formatRouteLabels(routeA)}`,
+                      )
+                    }
+                    className="min-h-[38px] rounded-xl border border-[#202923] bg-white px-3 py-1 text-[14px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
+                  >
+                    {t.common.listen}
+                  </button>
+                  <span
+                    className={`rounded-lg border px-2.5 py-1 text-[14px] font-bold ${
+                      routeA
+                        ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]'
+                        : 'border-[#E3B8B5] bg-[#FBF2F1] text-[#A94D48]'
+                    }`}
+                  >
+                    {getRouteStatusWord(routeA)}
+                  </span>
+                </div>
+              </div>
+              <p className="mt-2.5 text-[14px] leading-relaxed text-[#4B584F]">
+                {formatRouteLabels(routeA)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[16px] font-bold text-[#202923]">{t.network.phoneBPath}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      speakNow(
+                        `${t.network.phoneBPath}: ${getRouteStatusWord(routeB)}. ${formatRouteLabels(routeB)}`,
+                      )
+                    }
+                    className="min-h-[38px] rounded-xl border border-[#202923] bg-white px-3 py-1 text-[14px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
+                  >
+                    {t.common.listen}
+                  </button>
+                  <span
+                    className={`rounded-lg border px-2.5 py-1 text-[14px] font-bold ${
+                      routeB
+                        ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]'
+                        : 'border-[#E3B8B5] bg-[#FBF2F1] text-[#A94D48]'
+                    }`}
+                  >
+                    {getRouteStatusWord(routeB)}
+                  </span>
+                </div>
+              </div>
+              <p className="mt-2.5 text-[14px] leading-relaxed text-[#4B584F]">
+                {formatRouteLabels(routeB)}
+              </p>
+            </div>
+          </div>
+
+          {/* Big Tap Buttons to Turn Stations ON or OFF */}
+          <div className="mt-5">
+            <p className="text-[15px] font-bold text-[#4B584F]">{t.network.stationButtonsHint}</p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {nodes.map((node) => {
+                const fullName = t.network.nodeLabels[node.id]?.full ?? node.label;
+                const stateWord = node.online ? t.speech.onWord : t.speech.offWord;
+                return (
                   <button
                     key={node.id}
                     type="button"
                     onClick={() => onToggleNode(node.id)}
-                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[46px] rounded-xl border px-4 py-2 text-[14px] font-bold transition-colors cursor-pointer ${
                       node.online
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                        : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C] hover:bg-[#DCE7DF]'
+                        : 'border-[#E3B8B5] bg-[#FBF2F1] text-[#A94D48] hover:bg-[#F5E1DF]'
                     }`}
                   >
-                    <Power className="h-3.5 w-3.5 shrink-0" />
-                    <span>{node.label}</span>
+                    {fullName}: {stateWord}
                   </button>
-                ))}
+                );
+              })}
             </div>
+          </div>
+
+          {/* Sealed Relay Privacy Notice */}
+          <div className="mt-5 rounded-xl border border-[#C3D3C7] bg-[#EDF3EE]/65 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="rounded-lg border border-[#C3D3C7] bg-white px-3 py-1 text-[14px] font-bold text-[#354B3C]">
+                  {t.security.lockedAndSealedBadge}
+                </span>
+                <h3 className="text-[17px] font-bold text-[#202923]">
+                  {t.security.relayPrivacyTitle}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => speakNow(`${t.security.relayPrivacyTitle}. ${t.security.relayPrivacyNote}`)}
+                className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+              >
+                {t.common.listen}
+              </button>
+            </div>
+            <p className="mt-2.5 text-[15px] leading-relaxed text-[#202923]">
+              {t.security.relayPrivacyNote}
+            </p>
           </div>
         </section>
 
-        {/* Relay Execution & Hop Trace Log */}
-        <section className="space-y-5 lg:col-span-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5">
-            <h3 className="text-lg font-semibold text-slate-950">Transmit &amp; Relay Packet</h3>
-            <p className="mt-1 text-xs text-slate-600">
-              Deliver an offline queued volunteer report or test beacon across the live mesh.
-            </p>
-
-            <div className="mt-4 space-y-3">
+        {/* Right Column: Controls + Travel Log */}
+        <section className="space-y-6 lg:col-span-5">
+          <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+            <div className="flex items-start justify-between gap-2">
               <div>
-                <label htmlFor="relay-packet-select" className="block text-xs font-semibold text-slate-700">
-                  Select Payload to Route
-                </label>
-                <select
-                  id="relay-packet-select"
-                  value={targetReportId}
-                  onChange={(e) => setTargetReportId(e.target.value)}
-                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-                >
-                  {pendingReports.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.id} — {r.title} ({r.syncStatus})
-                    </option>
-                  ))}
-                  <option value="TEST-BEACON">
-                    TEST-BEACON — Simulated SOS Mesh Ping
-                  </option>
-                </select>
+                <h2 className="text-[21px] font-bold text-[#202923]">{t.network.controlsTitle}</h2>
+                <p className="mt-1 text-[15px] text-[#4B584F]">{t.network.controlsSubtitle}</p>
               </div>
-
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-                <div className="flex items-center justify-between font-semibold">
-                  <span>Predicted Path</span>
-                  <span className={computedRoute ? 'text-emerald-700' : 'text-red-700'}>
-                    {computedRoute ? `${computedRoute.length - 1} Hops Ready` : 'Route Blocked'}
-                  </span>
-                </div>
-                <p className="mt-1 font-mono text-[11px] text-slate-600">
-                  {computedRoute
-                    ? computedRoute
-                        .map((id) => nodes.find((n) => n.id === id)?.label ?? id)
-                        .join(' -> ')
-                    : 'No contiguous RF path. Toggle a repeater online or choose Store-and-Carry.'}
-                </p>
-              </div>
-
               <button
                 type="button"
-                onClick={handleRunSimulation}
-                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 cursor-pointer"
+                onClick={() => speakNow(`${t.network.controlsTitle}. ${t.network.controlsSubtitle}`)}
+                className="min-h-[42px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] shrink-0 cursor-pointer"
               >
-                <Send className="h-4 w-4 shrink-0" />
-                <span>Transmit via {protocol === 'cellular' ? '4G Cellular' : protocol === 'lora-mesh' ? 'LoRa Mesh' : 'DTN Carry'}</span>
+                {t.common.listen}
               </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              {[
+                {id: 'online' as const, label: t.common.statusOnline},
+                {id: 'weak' as const, label: t.common.statusWeak},
+                {id: 'offline' as const, label: t.common.statusOffline},
+              ].map((m) => {
+                const active = networkMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onChangeNetworkMode(m.id)}
+                    className={`min-h-[50px] rounded-xl border px-2 py-2 text-[15px] font-bold transition-colors cursor-pointer ${
+                      active
+                        ? m.id === 'offline'
+                          ? 'border-[#A94D48] bg-[#A94D48] text-white'
+                          : m.id === 'weak'
+                            ? 'border-[#C18B42] bg-[#C18B42] text-white'
+                            : 'border-[#526B59] bg-[#526B59] text-white'
+                        : 'border-[#E3E5DF] bg-[#F3F2ED] text-[#202923] hover:bg-[#E7E9E2]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-5 space-y-4 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 p-4">
+              <div>
+                <div className="flex items-center justify-between text-[16px] font-bold text-[#202923]">
+                  <label htmlFor="sim-delay-slider">{t.network.slowInternetLabel}</label>
+                  <span className="font-mono tabular-nums">
+                    {(simConditions.delayMs / 1000).toFixed(1)} {t.network.secWord}
+                  </span>
+                </div>
+                <input
+                  id="sim-delay-slider"
+                  type="range"
+                  min={0}
+                  max={3000}
+                  step={300}
+                  value={simConditions.delayMs}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onChangeSimConditions({...simConditions, delayMs: val});
+                    speakOnTap(
+                      `${t.network.slowInternetLabel}: ${(val / 1000).toFixed(1)} ${t.network.secWord}`,
+                    );
+                  }}
+                  className="mt-2.5 h-2.5 w-full cursor-pointer accent-[#526B59]"
+                />
+                <div className="mt-1.5 flex justify-between text-[14px] text-[#718477]">
+                  <span>{t.network.fastLabel}</span>
+                  <span>{t.network.slowLabel}</span>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[16px] font-bold text-[#202923]">
+                  <label htmlFor="sim-loss-slider">{t.network.droppedMessagesLabel}</label>
+                  <span className="font-mono text-[#A94D48] tabular-nums">
+                    {simConditions.packetLossPct}%
+                  </span>
+                </div>
+                <input
+                  id="sim-loss-slider"
+                  type="range"
+                  min={0}
+                  max={90}
+                  step={10}
+                  value={simConditions.packetLossPct}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onChangeSimConditions({...simConditions, packetLossPct: val});
+                    speakOnTap(`${t.network.droppedMessagesLabel}: ${val}%`);
+                  }}
+                  className="mt-2.5 h-2.5 w-full cursor-pointer accent-[#A94D48]"
+                />
+                <div className="mt-1.5 flex justify-between text-[14px] text-[#718477]">
+                  <span>{t.network.neverDropsLabel}</span>
+                  <span>{t.network.dropsOftenLabel}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => onSendTestMessage('node-a')}
+                className="min-h-[48px] rounded-xl bg-[#202923] px-3 py-2 text-[15px] font-bold text-white hover:bg-[#313E36] cursor-pointer"
+              >
+                {t.network.testNodeABtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSendTestMessage('node-b')}
+                className="min-h-[48px] rounded-xl bg-[#202923] px-3 py-2 text-[15px] font-bold text-white hover:bg-[#313E36] cursor-pointer"
+              >
+                {t.network.testNodeBBtn}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onGoToVolunteerForm}
+              className="mt-2.5 min-h-[48px] w-full rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
+            >
+              {t.network.goVolunteerBtn}
+            </button>
+
+            {/* Security & Tamper Simulation Tests */}
+            <div className="mt-5 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-[17px] font-bold text-[#202923]">
+                    {t.security.securityTestTitle}
+                  </h3>
+                  <p className="mt-1 text-[14px] text-[#4B584F]">{t.security.securityTestDesc}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    speakNow(`${t.security.securityTestTitle}. ${t.security.securityTestDesc}`)
+                  }
+                  className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3 py-1 text-[14px] font-bold text-[#202923] hover:bg-[#E7E9E2] shrink-0 cursor-pointer"
+                >
+                  {t.common.listen}
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={onSimulateTamperedMessage}
+                  className="min-h-[48px] rounded-xl border border-[#E3B8B5] bg-[#FBF2F1] px-3 py-2 text-[14px] font-bold text-[#A94D48] transition-colors hover:bg-[#F5E1DF] cursor-pointer"
+                >
+                  {t.security.simulateTamperBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={onSimulateClockMismatch}
+                  className="min-h-[48px] rounded-xl border border-[#E7CFA7] bg-[#FDF7EE] px-3 py-2 text-[14px] font-bold text-[#8F6325] transition-colors hover:bg-[#F8EAD2] cursor-pointer"
+                >
+                  {t.security.simulateClockBtn}
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Hop Trace Log */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-950">Relay Transmission Log</h3>
-              <span className="font-mono text-xs text-slate-500 tabular-nums">
-                {logs.length} runs
+              <h3 className="text-[19px] font-bold text-[#202923]">{t.network.travelLogTitle}</h3>
+              <span className="font-mono text-[14px] font-bold text-[#718477] tabular-nums">
+                {logs.length} {t.network.logsCountWord}
               </span>
             </div>
 
-            <div className="mt-3 space-y-2.5">
+            <div className="mt-4 space-y-3">
               {logs.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-600">
-                  Run a transmission to inspect hop-by-hop routing, latency, and signal RSSI.
+                <div className="rounded-xl border border-dashed border-[#E3E5DF] bg-[#F3F2ED] p-5 text-center text-[15px] text-[#4B584F]">
+                  {t.network.emptyLogs}
                 </div>
               ) : (
-                logs.slice(0, 6).map((log) => (
-                  <div
-                    key={log.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-semibold text-slate-900">
-                        {log.reportId}
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-1 font-semibold ${
-                          log.delivered ? 'text-emerald-700' : 'text-red-700'
-                        }`}
-                      >
-                        {log.delivered ? (
-                          <Activity className="h-3.5 w-3.5" />
-                        ) : (
-                          <WifiOff className="h-3.5 w-3.5" />
-                        )}
-                        {log.delivered ? 'Delivered' : 'Dropped'}
-                      </span>
+                logs.slice(0, 6).map((log) => {
+                  const localizedLogPath = localizeRoutePath(log.path, t);
+                  const logStatus = log.delivered
+                    ? t.network.arrivedSafely
+                    : t.network.droppedBlocked;
+                  return (
+                    <div
+                      key={log.id}
+                      className="rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/55 p-4 text-[14px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-[#202923]">{log.reportId}</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              speakNow(`${log.reportTitle}. ${logStatus}. ${log.reason}`)
+                            }
+                            className="min-h-[36px] rounded-lg border border-[#202923] bg-white px-3 py-1 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+                          >
+                            {t.common.listen}
+                          </button>
+                          <span
+                            className={`font-bold ${
+                              log.delivered ? 'text-[#354B3C]' : 'text-[#A94D48]'
+                            }`}
+                          >
+                            {logStatus}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="mt-1.5 text-[16px] font-bold text-[#202923]">
+                        {log.reportTitle}
+                      </p>
+                      <p className="mt-1 text-[14px] text-[#4B584F]">{log.reason}</p>
+                      {localizedLogPath.length > 0 && (
+                        <p className="mt-1.5 font-mono text-[14px] font-semibold text-[#202923]">
+                          {t.network.pathLabel} {localizedLogPath.join(' -> ')}
+                        </p>
+                      )}
+                      <p className="mt-1 font-mono text-[14px] text-[#718477] tabular-nums">
+                        {formatReportTime(log.timestamp)} · {t.network.slowInternetLabel}{' '}
+                        {(log.delayMs / 1000).toFixed(1)}s
+                      </p>
                     </div>
-                    <p className="mt-1 text-slate-700">{log.note}</p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 tabular-nums">
-                      <span>{formatReportTime(log.timestamp)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{log.delivered ? `${log.latencyMs} ms` : 'Timeout'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{log.rssiDbm} dBm</span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

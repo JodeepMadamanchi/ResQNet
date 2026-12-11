@@ -1,41 +1,39 @@
-import React, {useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {useI18n} from '../contexts/I18nContext';
+import {FLOOD_ZONES} from '../data/safetyAndZones';
+import {DEFAULT_VOLUNTEER_BADGE} from '../lib/security';
+import {findRouteToCoordinator, formatReportTime} from '../lib/storage';
+import {parseEmergencyTranscript} from '../lib/voiceParser';
 import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Clock,
-  Copy,
-  Crosshair,
-  MessageSquare,
-  Minus,
-  Plus,
-  Radio,
-  RefreshCw,
-  Send,
-  ShieldAlert,
-  XCircle,
-} from 'lucide-react';
-import {FLOOD_ZONES, QUICK_EMERGENCY_PRESETS} from '../data/safetyAndZones';
-import {
-  buildSmsHref,
-  buildSmsPayload,
-  formatReportTime,
-} from '../lib/storage';
+  ActiveVoiceSession,
+  createSampleVoiceClip,
+  startVoiceEmergencyRecording,
+} from '../lib/voiceRecorder';
 import {
   DisasterReport,
   GeoCoordinates,
+  NetworkLink,
+  NetworkNode,
   NetworkSimMode,
+  SourceNodeId,
   UrgencyLevel,
+  VoiceClipAttachment,
 } from '../types/resqnet';
 import {OfflineSafetyCard} from './OfflineSafetyCard';
+import {VoiceClipPlayer} from './VoiceClipPlayer';
 
 interface VolunteerPortalProps {
   reports: DisasterReport[];
+  nodes: NetworkNode[];
+  links: NetworkLink[];
   networkMode: NetworkSimMode;
   browserOnline: boolean;
   checkedSafetyIds: string[];
+  volunteerBadgeId: string;
+  onChangeVolunteerBadgeId: (badge: string) => void;
   onToggleSafetyCheck: (id: string) => void;
   onSubmitReport: (input: {
+    volunteerBadgeId: string;
     title: string;
     description: string;
     locationText: string;
@@ -43,82 +41,114 @@ interface VolunteerPortalProps {
     coordinates?: GeoCoordinates;
     urgency: UrgencyLevel;
     peopleAffected: number;
-  }) => DisasterReport;
-  onRetryReport: (id: string) => void;
-  onSyncAllPending: () => void;
-  onRelayViaMesh: (reportId: string) => void;
+    sourceNodeId: SourceNodeId;
+    voiceClip?: VoiceClipAttachment;
+  }) => {report?: DisasterReport; blockedReason?: string};
+  onOpenNetworkMap: () => void;
+  onOpenSavedReports: () => void;
 }
 
-const URGENCY_OPTIONS: {
-  value: UrgencyLevel;
-  label: string;
-  activeClass: string;
-}[] = [
-  {
-    value: 'Low',
-    label: 'Low',
-    activeClass: 'bg-slate-900 text-white border-slate-900',
-  },
-  {
-    value: 'Medium',
-    label: 'Medium',
-    activeClass: 'bg-amber-600 text-white border-amber-600',
-  },
-  {
-    value: 'High',
-    label: 'High',
-    activeClass: 'bg-orange-600 text-white border-orange-600',
-  },
-  {
-    value: 'Critical',
-    label: 'Critical',
-    activeClass: 'bg-red-600 text-white border-red-600',
-  },
+const URGENCY_STYLES: {value: UrgencyLevel; activeClass: string}[] = [
+  {value: 'Low', activeClass: 'bg-[#526B59] text-white border-[#526B59]'},
+  {value: 'Medium', activeClass: 'bg-[#C18B42] text-white border-[#C18B42]'},
+  {value: 'High', activeClass: 'bg-[#202923] text-white border-[#202923]'},
+  {value: 'Critical', activeClass: 'bg-[#A94D48] text-white border-[#A94D48]'},
 ];
 
 export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
   reports,
+  nodes,
+  links,
   networkMode,
   browserOnline,
   checkedSafetyIds,
+  volunteerBadgeId,
+  onChangeVolunteerBadgeId,
   onToggleSafetyCheck,
   onSubmitReport,
-  onRetryReport,
-  onSyncAllPending,
-  onRelayViaMesh,
+  onOpenNetworkMap,
+  onOpenSavedReports,
 }) => {
+  const {lang, t, speakNow, speakOnTap} = useI18n();
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [zoneId, setZoneId] = useState(FLOOD_ZONES[0].id);
-  const [locationText, setLocationText] = useState(FLOOD_ZONES[0].label);
+  const [customLocationText, setCustomLocationText] = useState('');
+  const [locationEditedManually, setLocationEditedManually] = useState(false);
   const [coordinates, setCoordinates] = useState<GeoCoordinates | undefined>(undefined);
   const [urgency, setUrgency] = useState<UrgencyLevel>('High');
   const [peopleAffected, setPeopleAffected] = useState<number>(4);
+  const [sourceNodeId, setSourceNodeId] = useState<SourceNodeId>('node-a');
 
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsStatusMessage, setGpsStatusMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [lastSubmitted, setLastSubmitted] = useState<DisasterReport | null>(null);
+  const [lastSubmittedId, setLastSubmittedId] = useState<string | null>(null);
   const [showOfflineSafetyBanner, setShowOfflineSafetyBanner] = useState(false);
-  const [outboxFilter, setOutboxFilter] = useState<'all' | 'Pending' | 'Failed' | 'Sent'>('all');
-  const [expandedSmsId, setExpandedSmsId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const isEffectivelyOffline = !browserOnline || networkMode === 'offline';
+  const [isRecording, setIsRecording] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [recordedClip, setRecordedClip] = useState<VoiceClipAttachment | null>(null);
+  const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
+  const [autoFillNotice, setAutoFillNotice] = useState<string | null>(null);
+  const activeSessionRef = useRef<ActiveVoiceSession | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (activeSessionRef.current) {
+        void activeSessionRef.current.stop();
+        activeSessionRef.current = null;
+      }
+    };
+  }, []);
+
+  const effectiveLocationText = useMemo(() => {
+    if (locationEditedManually || zoneId === 'custom') {
+      return customLocationText;
+    }
+    return t.volunteer.zones[zoneId]?.label ?? customLocationText;
+  }, [locationEditedManually, zoneId, customLocationText, t]);
+
+  const liveRoute = useMemo(
+    () => findRouteToCoordinator(sourceNodeId, nodes, links, networkMode, browserOnline),
+    [sourceNodeId, nodes, links, networkMode, browserOnline],
+  );
+
+  const lastSubmitted = useMemo(
+    () => reports.find((r) => r.id === lastSubmittedId) ?? null,
+    [reports, lastSubmittedId],
+  );
+
+  const isEffectivelyOffline = !browserOnline || networkMode === 'offline' || liveRoute === null;
+
+  const waitingCount = reports.filter(
+    (r) =>
+      !r.tamperDetected &&
+      (r.syncStatus === 'Pending' || r.syncStatus === 'Failed' || r.syncStatus === 'Sending'),
+  ).length;
+  const sentCount = reports.filter((r) => r.syncStatus === 'Sent' && !r.tamperDetected).length;
 
   const handleZoneChange = (newZoneId: string) => {
     setZoneId(newZoneId);
-    const found = FLOOD_ZONES.find((z) => z.id === newZoneId);
-    if (found && newZoneId !== 'custom') {
-      setLocationText(found.label);
-    } else if (newZoneId === 'custom') {
-      setLocationText('');
+    setLocationEditedManually(false);
+    if (newZoneId === 'custom') {
+      setCustomLocationText('');
+      speakOnTap(t.volunteer.zones.custom.label);
+    } else {
+      const zoneLabel = t.volunteer.zones[newZoneId]?.label ?? '';
+      setCustomLocationText(zoneLabel);
+      speakOnTap(zoneLabel);
     }
   };
 
-  const handleGetGps = () => {
+  const handleGetGps = (silentMode = false) => {
+    if (!silentMode) {
+      speakOnTap(t.volunteer.q3FindLocation);
+    }
     if (!('geolocation' in navigator)) {
-      setGpsStatusMessage('GPS unavailable on this device. Enter location manually.');
+      setGpsStatusMessage(t.volunteer.gpsUnavailable);
+      if (!silentMode) speakNow(t.volunteer.gpsUnavailable);
       return;
     }
     setGpsLoading(true);
@@ -132,60 +162,166 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
         };
         setCoordinates(coords);
         setZoneId('custom');
-        setLocationText(
-          `GPS ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} (±${coords.accuracy}m)`,
+        setLocationEditedManually(true);
+        setCustomLocationText(
+          `GPS ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} (${coords.accuracy}m)`,
         );
         setGpsLoading(false);
-        setGpsStatusMessage('GPS coordinates locked and attached.');
+        setGpsStatusMessage(t.volunteer.gpsSuccess);
+        if (!silentMode) speakNow(t.volunteer.gpsSuccess);
       },
       (err) => {
         setGpsLoading(false);
-        setGpsStatusMessage(
-          err.code === 1
-            ? 'Location permission denied. Select a zone or type location manually.'
-            : 'GPS signal blocked indoors. Use the zone selector or manual entry.',
-        );
+        const errMsg = err.code === 1 ? t.volunteer.gpsDenied : t.volunteer.gpsIndoors;
+        setGpsStatusMessage(errMsg);
+        if (!silentMode) speakNow(errMsg);
       },
       {enableHighAccuracy: true, timeout: 7000, maximumAge: 30000},
     );
   };
 
-  const applyPreset = (preset: (typeof QUICK_EMERGENCY_PRESETS)[number]) => {
+  const applyTranscriptToForm = (transcript: string, clip: VoiceClipAttachment | null) => {
+    const parsed = parseEmergencyTranscript(transcript, t);
+    setTitle(parsed.title);
+    setDescription(parsed.description);
+    setUrgency(parsed.urgency);
+    setPeopleAffected(parsed.peopleAffected);
+    setFormError(null);
+
+    if (parsed.shouldTriggerGps) {
+      setZoneId('custom');
+      setLocationEditedManually(false);
+      setCustomLocationText('');
+      handleGetGps(true);
+    } else if (parsed.zoneId !== 'custom') {
+      setZoneId(parsed.zoneId);
+      setLocationEditedManually(false);
+      setCustomLocationText(parsed.locationText);
+    } else {
+      setZoneId('custom');
+      setLocationEditedManually(true);
+      setCustomLocationText(parsed.locationText);
+    }
+
+    if (clip) {
+      setRecordedClip({...clip, transcript});
+    }
+    setVoiceStatusMsg(null);
+    setAutoFillNotice(t.voiceForm.autoFilledNotice);
+    speakNow(t.voiceForm.autoFilledSpeech);
+  };
+
+  const handleToggleRecording = async () => {
+    if (isRecording && activeSessionRef.current) {
+      const session = activeSessionRef.current;
+      activeSessionRef.current = null;
+      setIsRecording(false);
+      const result = await session.stop();
+      setLiveTranscript(result.transcript);
+
+      if (result.clip) {
+        setRecordedClip(result.clip);
+      }
+
+      if (result.transcript.trim()) {
+        applyTranscriptToForm(result.transcript.trim(), result.clip);
+      } else {
+        setAutoFillNotice(null);
+        setVoiceStatusMsg(t.voiceForm.offlineSavedMsg);
+        speakNow(`${t.voiceForm.recordingStoppedSpeech} ${t.voiceForm.offlineSavedMsg}`);
+      }
+      return;
+    }
+
+    setVoiceStatusMsg(null);
+    setAutoFillNotice(null);
+    setLiveTranscript('');
+
+    try {
+      const session = await startVoiceEmergencyRecording({
+        lang,
+        browserOnline,
+        onLiveTranscript: (text) => setLiveTranscript(text),
+        onSpeechUnavailable: () => {
+          setVoiceStatusMsg(t.voiceForm.offlineSavedMsg);
+        },
+      });
+      activeSessionRef.current = session;
+      setIsRecording(true);
+      speakNow(t.voiceForm.recordingStartedSpeech);
+    } catch {
+      setIsRecording(false);
+      setVoiceStatusMsg(t.voiceForm.micUnavailableMsg);
+      speakNow(t.voiceForm.micUnavailableMsg);
+    }
+  };
+
+  const handleSelectSampleVoice = (text: string) => {
+    const clip = createSampleVoiceClip(text);
+    setLiveTranscript(text);
+    applyTranscriptToForm(text, clip);
+  };
+
+  const handleClearRecording = () => {
+    setRecordedClip(null);
+    setLiveTranscript('');
+    setVoiceStatusMsg(null);
+    setAutoFillNotice(null);
+    speakOnTap(t.voiceForm.clearRecording);
+  };
+
+  const applyPreset = (preset: (typeof t.volunteer.presets)[number]) => {
     setTitle(preset.title);
     setDescription(preset.description);
     setUrgency(preset.urgency);
     setPeopleAffected(preset.people);
     setFormError(null);
+    speakOnTap(`${preset.title}. ${preset.description}`);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
-      setFormError('Please enter an emergency title.');
+      setFormError(t.volunteer.errTitle);
+      speakNow(t.volunteer.errTitle);
       return;
     }
-    if (!locationText.trim()) {
-      setFormError('Please provide a location or use the GPS button.');
+    if (!effectiveLocationText.trim()) {
+      setFormError(t.volunteer.errLocation);
+      speakNow(t.volunteer.errLocation);
       return;
     }
     if (!description.trim()) {
-      setFormError('Please briefly describe what is happening.');
+      setFormError(t.volunteer.errDesc);
+      speakNow(t.volunteer.errDesc);
       return;
     }
 
     setFormError(null);
-    const created = onSubmitReport({
+    const result = onSubmitReport({
+      volunteerBadgeId: volunteerBadgeId.trim() || DEFAULT_VOLUNTEER_BADGE,
       title: title.trim(),
       description: description.trim(),
-      locationText: locationText.trim(),
+      locationText: effectiveLocationText.trim(),
       zoneId,
       coordinates,
       urgency,
       peopleAffected: Math.max(1, peopleAffected),
+      sourceNodeId,
+      voiceClip: recordedClip ?? undefined,
     });
 
-    setLastSubmitted(created);
-    if (created.syncStatus !== 'Sent' || isEffectivelyOffline) {
+    if (result.blockedReason) {
+      setFormError(result.blockedReason);
+      speakNow(result.blockedReason);
+      return;
+    }
+
+    const created = result.report;
+    if (!created) return;
+
+    setLastSubmittedId(created.id);
+    if (isEffectivelyOffline || created.syncStatus === 'Pending') {
       setShowOfflineSafetyBanner(true);
     }
 
@@ -193,28 +329,110 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
     setDescription('');
     setCoordinates(undefined);
     setGpsStatusMessage(null);
+    setRecordedClip(null);
+    setLiveTranscript('');
+    setVoiceStatusMsg(null);
+    setAutoFillNotice(null);
   };
-
-  const handleCopySms = async (report: DisasterReport) => {
-    try {
-      await navigator.clipboard.writeText(buildSmsPayload(report));
-      setCopiedId(report.id);
-      setTimeout(() => setCopiedId((prev) => (prev === report.id ? null : prev)), 2000);
-    } catch {
-      // Clipboard might be restricted in non-HTTPS contexts
-    }
-  };
-
-  const myReports = reports.filter((r) => r.isLocalSubmission || r.syncStatus !== 'Sent');
-  const displayedOutbox = (myReports.length > 0 ? myReports : reports).filter((r) =>
-    outboxFilter === 'all' ? true : r.syncStatus === outboxFilter,
-  );
-  const pendingOrFailedCount = reports.filter(
-    (r) => r.syncStatus === 'Pending' || r.syncStatus === 'Failed',
-  ).length;
 
   return (
     <div className="space-y-6">
+      {/* Page Title & Quick Action Strip */}
+      <section className="rounded-2xl border border-[#E3E5DF] bg-white p-6 sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-2xl">
+            <h1 className="text-[28px] sm:text-[32px] font-bold leading-tight text-[#202923]">
+              {t.volunteer.formTitle}
+            </h1>
+            <p className="mt-2 text-[16px] leading-relaxed text-[#4B584F]">
+              {t.volunteer.formSubtitle}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => speakNow(`${t.volunteer.formTitle}. ${t.volunteer.formSubtitle}`)}
+              className="min-h-[44px] rounded-xl border-2 border-[#202923] bg-white px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#F3F2ED] whitespace-nowrap cursor-pointer"
+            >
+              {t.common.listen}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showOfflineSafetyBanner;
+                setShowOfflineSafetyBanner(next);
+                speakOnTap(next ? t.volunteer.hideSafetyTips : t.volunteer.showSafetyTips);
+              }}
+              className="min-h-[44px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] whitespace-nowrap cursor-pointer"
+            >
+              {showOfflineSafetyBanner ? t.volunteer.hideSafetyTips : t.volunteer.showSafetyTips}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Volunteer Badge ID Selector & Custom Entry */}
+      <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[21px] sm:text-[24px] font-bold text-[#202923]">
+              {t.security.badgeBoxTitle}
+            </h2>
+            <p className="mt-1 text-[16px] text-[#4B584F]">{t.security.badgeBoxHint}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => speakNow(`${t.security.badgeBoxTitle}. ${t.security.badgeBoxHint}`)}
+            className="min-h-[44px] rounded-xl border border-[#202923] bg-white px-4 py-2 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+          >
+            {t.common.listen}
+          </button>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2.5">
+          {t.security.defaultBadges.map((badgeOption) => {
+            const active = volunteerBadgeId === badgeOption;
+            return (
+              <button
+                key={badgeOption}
+                type="button"
+                onClick={() => {
+                  onChangeVolunteerBadgeId(badgeOption);
+                  speakOnTap(badgeOption);
+                }}
+                className={`min-h-[44px] rounded-xl border px-4 py-2 text-[15px] font-bold transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[#202923] bg-[#202923] text-white'
+                    : 'border-[#E3E5DF] bg-[#F3F2ED] text-[#202923] hover:bg-[#E7E9E2]'
+                }`}
+              >
+                {badgeOption}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <label
+            htmlFor="volunteer-badge-input"
+            className="text-[16px] font-bold text-[#202923] shrink-0"
+          >
+            {t.security.badgeInputLabel}
+          </label>
+          <input
+            id="volunteer-badge-input"
+            type="text"
+            value={volunteerBadgeId}
+            onChange={(e) => onChangeVolunteerBadgeId(e.target.value)}
+            placeholder={t.security.badgeInputPlaceholder}
+            className="w-full min-h-[48px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 px-4 py-2.5 text-[16px] font-bold text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:bg-white focus:outline-none sm:max-w-md"
+          />
+          <span className="rounded-lg border border-[#C3D3C7] bg-[#EDF3EE] px-3.5 py-2 text-[14px] font-bold text-[#354B3C] whitespace-nowrap self-start sm:self-auto">
+            {t.security.lockedAndSealedBadge}
+          </span>
+        </div>
+      </section>
+
       {showOfflineSafetyBanner && (
         <OfflineSafetyCard
           checkedIds={checkedSafetyIds}
@@ -225,37 +443,117 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* Left Column: Fast Field Reporting Form */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-6">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-semibold text-slate-950">
-                Volunteer Field Emergency Report
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Saved directly onto your device the moment you submit—works with zero signal.
-              </p>
-            </div>
+        {/* Left Column: Simple Rural-Friendly Reporting Form */}
+        <section className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6 lg:col-span-7">
+          {/* Voice Emergency Recording & Auto-Fill Box */}
+          <div className="rounded-xl border-2 border-[#526B59] bg-[#F3F2ED]/70 p-4 sm:p-5">
             <button
               type="button"
-              onClick={() => setShowOfflineSafetyBanner((prev) => !prev)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={handleToggleRecording}
+              className={`min-h-[56px] w-full rounded-xl px-5 py-3.5 text-[17px] font-bold text-white transition-colors cursor-pointer ${
+                isRecording
+                  ? 'bg-[#A94D48] hover:bg-[#903F3B]'
+                  : 'bg-[#526B59] hover:bg-[#425848]'
+              }`}
             >
-              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
-              <span>{showOfflineSafetyBanner ? 'Hide Safety Card' : 'Safety Guide'}</span>
+              {isRecording ? t.voiceForm.stopBtn : t.voiceForm.recordBtn}
             </button>
+
+            <p className="mt-3 text-[15px] leading-relaxed text-[#4B584F]">
+              {t.voiceForm.recordingHint}
+            </p>
+
+            {isRecording && (
+              <div className="mt-3 rounded-xl border border-[#E3B8B5] bg-[#FBF2F1] p-3.5">
+                <p className="text-[15px] font-bold text-[#A94D48]">{t.voiceForm.recordingNow}</p>
+                {liveTranscript && (
+                  <p className="mt-1.5 text-[16px] font-semibold text-[#202923]">{liveTranscript}</p>
+                )}
+              </div>
+            )}
+
+            {recordedClip && !isRecording && (
+              <div className="mt-3 space-y-3 rounded-xl border border-[#E3E5DF] bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[15px] font-bold text-[#202923]">
+                    {t.voiceForm.voiceClipAttachedLabel} ({recordedClip.durationSec}{' '}
+                    {t.voiceForm.secondsWord})
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleToggleRecording}
+                      className="min-h-[42px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+                    >
+                      {t.voiceForm.recordAgain}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearRecording}
+                      className="min-h-[42px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-3.5 py-1.5 text-[14px] font-bold text-[#4B584F] hover:bg-[#E7E9E2] cursor-pointer"
+                    >
+                      {t.voiceForm.clearRecording}
+                    </button>
+                  </div>
+                </div>
+
+                <VoiceClipPlayer clip={recordedClip} />
+
+                <p className="text-[14px] font-bold text-[#354B3C]">
+                  {t.security.lockedAndSealedBadge} — {t.security.voiceSealedNote}
+                </p>
+
+                {recordedClip.transcript && (
+                  <div className="rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 px-3.5 py-2.5">
+                    <p className="text-[14px] font-bold text-[#4B584F]">
+                      {t.voiceForm.transcriptLabel}
+                    </p>
+                    <p className="mt-1 text-[16px] text-[#202923]">{recordedClip.transcript}</p>
+                  </div>
+                )}
+
+                {autoFillNotice && (
+                  <p className="text-[15px] font-bold text-[#354B3C]">{autoFillNotice}</p>
+                )}
+              </div>
+            )}
+
+            {voiceStatusMsg && (
+              <div className="mt-3 rounded-xl border border-[#E7CFA7] bg-[#FDF7EE] px-4 py-3 text-[14px] font-bold text-[#8F6325]">
+                {voiceStatusMsg}
+              </div>
+            )}
+
+            {/* One-Tap Offline Sample Voice Notes */}
+            <div className="mt-4 border-t border-[#E3E5DF] pt-3.5">
+              <p className="text-[14px] font-bold text-[#4B584F]">
+                {t.voiceForm.sampleVoiceHeading}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {t.voiceForm.sampleTranscripts.map((sample) => (
+                  <button
+                    key={sample.label}
+                    type="button"
+                    onClick={() => handleSelectSampleVoice(sample.text)}
+                    className="min-h-[42px] rounded-xl border border-[#E3E5DF] bg-white px-3.5 py-2 text-[14px] font-bold text-[#202923] transition-colors hover:bg-[#E7E9E2] cursor-pointer"
+                  >
+                    {sample.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
-          {/* Quick Scenario Presets for Fast Field Entry & Live Demo */}
-          <div className="mt-4">
-            <p className="text-xs font-medium text-slate-500">Quick-fill common flood scenarios</p>
+          {/* Quick Tap Examples */}
+          <div className="mt-5">
+            <p className="text-[15px] font-bold text-[#4B584F]">{t.volunteer.tapExampleHint}</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              {QUICK_EMERGENCY_PRESETS.map((preset) => (
+              {t.volunteer.presets.map((preset) => (
                 <button
                   key={preset.title}
                   type="button"
                   onClick={() => applyPreset(preset)}
-                  className="min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 cursor-pointer"
+                  className="min-h-[44px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[14px] font-bold text-[#202923] transition-colors hover:bg-[#E7E9E2] cursor-pointer"
                 >
                   {preset.title}
                 </button>
@@ -263,49 +561,79 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-5">
+            {/* Question 1 */}
             <div>
-              <label htmlFor="emergency-title" className="block text-sm font-semibold text-slate-800">
-                Emergency Title
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="emergency-title" className="text-[17px] font-bold text-[#202923]">
+                  {t.volunteer.q1Label}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => speakNow(t.volunteer.q1Help)}
+                  className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+                >
+                  {t.common.listen}
+                </button>
+              </div>
               <input
                 id="emergency-title"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Elderly residents stranded on second floor"
-                className="mt-1.5 w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                onFocus={() => speakOnTap(t.volunteer.q1Help)}
+                placeholder={t.volunteer.q1Placeholder}
+                className="mt-2 w-full min-h-[50px] rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/50 px-4 py-3 text-[16px] text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:bg-white focus:outline-none"
               />
             </div>
 
+            {/* Question 2 */}
             <div>
-              <label htmlFor="emergency-desc" className="block text-sm font-semibold text-slate-800">
-                What Is Happening
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="emergency-desc" className="text-[17px] font-bold text-[#202923]">
+                  {t.volunteer.q2Label}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => speakNow(t.volunteer.q2Help)}
+                  className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+                >
+                  {t.common.listen}
+                </button>
+              </div>
               <textarea
                 id="emergency-desc"
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Water depth, access hazards, medical needs, landmark clues..."
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                onFocus={() => speakOnTap(t.volunteer.q2Help)}
+                placeholder={t.volunteer.q2Placeholder}
+                className="mt-2 w-full rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/50 px-4 py-3 text-[16px] text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:bg-white focus:outline-none"
               />
             </div>
 
-            {/* Location: GPS Button + Zone Dropdown + Manual Text */}
-            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            {/* Question 3: Where Are You */}
+            <div className="space-y-3 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED]/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="zone-select" className="text-sm font-semibold text-slate-800">
-                  Location
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="zone-select" className="text-[17px] font-bold text-[#202923]">
+                    {t.volunteer.q3Label}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => speakNow(t.volunteer.q3Help)}
+                    className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+                  >
+                    {t.common.listen}
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={handleGetGps}
+                  onClick={() => handleGetGps(false)}
                   disabled={gpsLoading}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[48px] rounded-xl bg-[#202923] px-4 py-2.5 text-[15px] font-bold text-white transition-colors hover:bg-[#313E36] disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
-                  <Crosshair className={`h-4 w-4 shrink-0 ${gpsLoading ? 'animate-spin' : ''}`} />
-                  <span>{gpsLoading ? 'Locating...' : 'Use My Current Location'}</span>
+                  {gpsLoading ? t.volunteer.q3FindingLocation : t.volunteer.q3FindLocation}
                 </button>
               </div>
 
@@ -313,68 +641,104 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
                 id="zone-select"
                 value={zoneId}
                 onChange={(e) => handleZoneChange(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                className="w-full min-h-[50px] rounded-xl border border-[#E3E5DF] bg-white px-3.5 py-2.5 text-[16px] font-semibold text-[#202923] focus:border-[#526B59] focus:outline-none"
               >
-                {FLOOD_ZONES.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.label} ({z.sector})
-                  </option>
-                ))}
+                {FLOOD_ZONES.map((z) => {
+                  const localizedZone = t.volunteer.zones[z.id];
+                  return (
+                    <option key={z.id} value={z.id}>
+                      {localizedZone ? `${localizedZone.label} (${localizedZone.sector})` : z.label}
+                    </option>
+                  );
+                })}
               </select>
 
               <input
                 type="text"
-                aria-label="Manual location details"
-                value={locationText}
-                onChange={(e) => setLocationText(e.target.value)}
-                placeholder="Street, building, mile marker, or coordinates"
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                aria-label={t.volunteer.q3Placeholder}
+                value={effectiveLocationText}
+                onChange={(e) => {
+                  setLocationEditedManually(true);
+                  setCustomLocationText(e.target.value);
+                }}
+                onFocus={() => speakOnTap(t.volunteer.q3Help)}
+                placeholder={t.volunteer.q3Placeholder}
+                className="w-full min-h-[50px] rounded-xl border border-[#E3E5DF] bg-white px-4 py-2.5 text-[16px] text-[#202923] placeholder:text-[#718477] focus:border-[#526B59] focus:outline-none"
               />
 
               {gpsStatusMessage && (
-                <p className="text-xs font-medium text-slate-700">{gpsStatusMessage}</p>
+                <p className="text-[14px] font-bold text-[#354B3C]">{gpsStatusMessage}</p>
               )}
             </div>
 
-            {/* Urgency Level & People Affected */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-              <div className="sm:col-span-8">
-                <span className="block text-sm font-semibold text-slate-800">Urgency Level</span>
-                <div className="mt-1.5 grid grid-cols-4 gap-1.5" role="radiogroup" aria-label="Urgency Level">
-                  {URGENCY_OPTIONS.map((opt) => {
+            {/* Question 4 & Question 5 */}
+            <div className="space-y-5">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[17px] font-bold text-[#202923]">{t.volunteer.q4Label}</span>
+                  <button
+                    type="button"
+                    onClick={() => speakNow(t.volunteer.q4Help)}
+                    className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
+                  >
+                    {t.common.listen}
+                  </button>
+                </div>
+                <div
+                  className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+                  role="radiogroup"
+                  aria-label={t.volunteer.q4Label}
+                >
+                  {URGENCY_STYLES.map((opt) => {
                     const active = urgency === opt.value;
+                    const localizedLabel = t.volunteer.urgencyLabels[opt.value];
                     return (
                       <button
                         key={opt.value}
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        onClick={() => setUrgency(opt.value)}
-                        className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        onClick={() => {
+                          setUrgency(opt.value);
+                          speakOnTap(`${t.volunteer.urgencyWord}: ${localizedLabel}`);
+                        }}
+                        className={`min-h-[52px] rounded-xl border px-3 py-2.5 text-[16px] font-bold transition-colors cursor-pointer ${
                           active
                             ? opt.activeClass
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            : 'border-[#E3E5DF] bg-[#F3F2ED] text-[#202923] hover:bg-[#E7E9E2]'
                         }`}
                       >
-                        {opt.label}
+                        {localizedLabel}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="sm:col-span-4">
-                <label htmlFor="people-count" className="block text-sm font-semibold text-slate-800">
-                  People Affected
-                </label>
-                <div className="mt-1.5 flex items-center rounded-xl border border-slate-300 bg-white">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="people-count" className="text-[17px] font-bold text-[#202923]">
+                    {t.volunteer.q5Label}
+                  </label>
                   <button
                     type="button"
-                    aria-label="Decrease people affected"
-                    onClick={() => setPeopleAffected((p) => Math.max(1, p - 1))}
-                    className="flex h-[44px] w-11 items-center justify-center text-slate-600 hover:bg-slate-100 rounded-l-xl cursor-pointer"
+                    onClick={() => speakNow(t.volunteer.q5Help)}
+                    className="min-h-[40px] rounded-xl border border-[#202923] bg-white px-3.5 py-1.5 text-[14px] font-bold text-[#202923] hover:bg-[#F3F2ED] cursor-pointer"
                   >
-                    <Minus className="h-4 w-4" />
+                    {t.common.listen}
+                  </button>
+                </div>
+                <div className="mt-2.5 flex max-w-xs items-center rounded-xl border border-[#E3E5DF] bg-white">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = Math.max(1, peopleAffected - 1);
+                      setPeopleAffected(next);
+                      speakOnTap(`${next} ${t.volunteer.peopleNeedHelp}`);
+                    }}
+                    className="h-[52px] w-24 rounded-l-xl border-r border-[#E3E5DF] bg-[#F3F2ED] text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
+                  >
+                    {t.volunteer.less}
                   </button>
                   <input
                     id="people-count"
@@ -383,15 +747,18 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
                     max={9999}
                     value={peopleAffected}
                     onChange={(e) => setPeopleAffected(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full text-center font-mono text-sm font-semibold text-slate-900 tabular-nums focus:outline-none"
+                    className="w-full bg-transparent text-center font-mono text-[20px] font-bold text-[#202923] tabular-nums focus:outline-none"
                   />
                   <button
                     type="button"
-                    aria-label="Increase people affected"
-                    onClick={() => setPeopleAffected((p) => p + 1)}
-                    className="flex h-[44px] w-11 items-center justify-center text-slate-600 hover:bg-slate-100 rounded-r-xl cursor-pointer"
+                    onClick={() => {
+                      const next = peopleAffected + 1;
+                      setPeopleAffected(next);
+                      speakOnTap(`${next} ${t.volunteer.peopleNeedHelp}`);
+                    }}
+                    className="h-[52px] w-24 rounded-r-xl border-l border-[#E3E5DF] bg-[#F3F2ED] text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
                   >
-                    <Plus className="h-4 w-4" />
+                    {t.volunteer.more}
                   </button>
                 </div>
               </div>
@@ -400,231 +767,135 @@ export const VolunteerPortal: React.FC<VolunteerPortalProps> = ({
             {formError && (
               <div
                 role="alert"
-                className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-800"
+                className="rounded-xl border border-[#E3B8B5] bg-[#FBF2F1] px-4 py-3 text-[15px] font-bold text-[#A94D48]"
               >
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>{formError}</span>
+                {formError}
               </div>
             )}
 
             {lastSubmitted && (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-3.5 text-[15px] text-[#202923]">
                 <span>
-                  Saved <strong className="font-mono">{lastSubmitted.id}</strong> at{' '}
+                  {t.volunteer.savedLabel}{' '}
+                  <strong className="font-mono">{lastSubmitted.id}</strong> {t.volunteer.atWord}{' '}
                   <span className="font-mono tabular-nums">
                     {formatReportTime(lastSubmitted.createdAt)}
                   </span>
                 </span>
-                <span className="font-semibold text-slate-900">
-                  Status: {lastSubmitted.syncStatus}
+                <span
+                  className={`font-bold ${
+                    lastSubmitted.syncStatus === 'Sent'
+                      ? 'text-[#354B3C]'
+                      : lastSubmitted.syncStatus === 'Failed'
+                        ? 'text-[#A94D48]'
+                        : 'text-[#8F6325]'
+                  }`}
+                >
+                  {lastSubmitted.syncStatus === 'Sending'
+                    ? t.volunteer.statusSending
+                    : lastSubmitted.syncStatus === 'Pending'
+                      ? t.volunteer.statusWaiting
+                      : lastSubmitted.syncStatus === 'Sent'
+                        ? t.volunteer.statusSent
+                        : t.volunteer.statusFailed}
                 </span>
               </div>
             )}
 
             <button
               type="submit"
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 active:scale-[0.99] cursor-pointer"
+              className="min-h-[56px] w-full rounded-xl bg-[#526B59] px-6 py-3.5 text-[18px] font-bold text-white transition-colors hover:bg-[#425848] active:scale-[0.99] cursor-pointer"
             >
-              <Send className="h-4 w-4 shrink-0" />
-              <span>
-                {isEffectivelyOffline
-                  ? 'Save Offline & Queue Emergency Report'
-                  : 'Submit Emergency Report'}
-              </span>
+              {isEffectivelyOffline ? t.volunteer.submitOffline : t.volunteer.submitOnline}
             </button>
           </form>
         </section>
 
-        {/* Right Column: Outbox / My Reports */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-semibold text-slate-950">Outbox / My Reports</h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Device-persisted queue with retry, SMS backup, and mesh relay.
-              </p>
-            </div>
-            {pendingOrFailedCount > 0 && (
-              <button
-                type="button"
-                onClick={onSyncAllPending}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                <span>Sync Queue ({pendingOrFailedCount})</span>
-              </button>
-            )}
-          </div>
-
-          {/* Interactive Filter Tabs */}
-          <div className="mt-4 flex items-center gap-1 rounded-xl bg-slate-100 p-1">
-            {(['all', 'Pending', 'Failed', 'Sent'] as const).map((tab) => {
-              const active = outboxFilter === tab;
-              return (
+        {/* Right Column: Connection Path + Quick Link to Outbox + Offline Safety */}
+        <section className="space-y-6 lg:col-span-5">
+          {/* Connection Path Check */}
+          <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+            <h2 className="text-[19px] font-bold text-[#202923]">
+              {t.volunteer.sendingFromPhone}
+            </h2>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {(['node-a', 'node-b'] as const).map((nid) => (
                 <button
-                  key={tab}
+                  key={nid}
                   type="button"
-                  onClick={() => setOutboxFilter(tab)}
-                  className={`flex-1 min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-950 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  onClick={() => {
+                    setSourceNodeId(nid);
+                    speakOnTap(nid === 'node-a' ? t.volunteer.phoneA : t.volunteer.phoneB);
+                  }}
+                  className={`min-h-[46px] flex-1 rounded-xl border px-4 py-2 text-[15px] font-bold transition-colors cursor-pointer ${
+                    sourceNodeId === nid
+                      ? 'border-[#202923] bg-[#202923] text-white'
+                      : 'border-[#E3E5DF] bg-[#F3F2ED] text-[#202923] hover:bg-[#E7E9E2]'
                   }`}
                 >
-                  {tab === 'all' ? 'All Reports' : tab}
+                  {nid === 'node-a' ? t.volunteer.phoneA : t.volunteer.phoneB}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+
+            <div
+              className={`mt-4 rounded-xl border px-4 py-3 text-[15px] font-bold ${
+                liveRoute
+                  ? 'border-[#C3D3C7] bg-[#EDF3EE] text-[#354B3C]'
+                  : 'border-[#E7CFA7] bg-[#FDF7EE] text-[#8F6325]'
+              }`}
+            >
+              {liveRoute
+                ? `${t.volunteer.connectedPath} ${liveRoute
+                    .map((id) => t.network.nodeLabels[id]?.short ?? id)
+                    .join(' -> ')}`
+                : t.volunteer.noSignalPath}
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenNetworkMap}
+              className="mt-3 min-h-[46px] w-full rounded-xl border border-[#E3E5DF] bg-[#F3F2ED] px-4 py-2 text-[15px] font-bold text-[#202923] hover:bg-[#E7E9E2] cursor-pointer"
+            >
+              {t.volunteer.checkConnectionMap}
+            </button>
           </div>
 
-          <div className="mt-4 space-y-3">
-            {displayedOutbox.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center">
-                <p className="text-sm font-semibold text-slate-800">
-                  No reports match this status
-                </p>
-                <p className="mt-1 text-xs text-slate-600">
-                  Submitted reports are immediately stored on your device and appear here.
+          {/* Quick Jump to Saved Reports & All-Volunteer Updates */}
+          <div className="rounded-2xl border border-[#E3E5DF] bg-white p-5 sm:p-6">
+            <h2 className="text-[19px] font-bold text-[#202923]">{t.common.navOutbox}</h2>
+            <p className="mt-1 text-[15px] text-[#4B584F]">{t.volunteer.outboxSubtitle}</p>
+
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              <div className="rounded-xl border border-[#E7CFA7] bg-[#FDF7EE] p-3.5">
+                <p className="text-[14px] font-bold text-[#8F6325]">{t.volunteer.filterWaiting}</p>
+                <p className="mt-1 font-mono text-[24px] font-bold text-[#202923] tabular-nums">
+                  {waitingCount}
                 </p>
               </div>
-            ) : (
-              displayedOutbox.map((report) => {
-                const isPendingOrFailed =
-                  report.syncStatus === 'Pending' || report.syncStatus === 'Failed';
-                const smsExpanded = expandedSmsId === report.id;
+              <div className="rounded-xl border border-[#C3D3C7] bg-[#EDF3EE] p-3.5">
+                <p className="text-[14px] font-bold text-[#354B3C]">{t.volunteer.filterSent}</p>
+                <p className="mt-1 font-mono text-[24px] font-bold text-[#202923] tabular-nums">
+                  {sentCount}
+                </p>
+              </div>
+            </div>
 
-                return (
-                  <article
-                    key={report.id}
-                    className="rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300"
-                  >
-                    {/* Quiet unboxed metadata line */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-semibold text-slate-800">{report.id}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">
-                          {formatReportTime(report.createdAt)}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span
-                          className={`font-semibold ${
-                            report.urgency === 'Critical'
-                              ? 'text-red-700'
-                              : report.urgency === 'High'
-                                ? 'text-orange-700'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {report.urgency} Urgency
-                        </span>
-                      </div>
-
-                      {/* Explicit icon + text status (no hue-only, no capsule pill clutter) */}
-                      <div
-                        className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                          report.syncStatus === 'Sent'
-                            ? 'text-emerald-700'
-                            : report.syncStatus === 'Failed'
-                              ? 'text-red-700'
-                              : 'text-amber-700'
-                        }`}
-                      >
-                        {report.syncStatus === 'Sent' && <CheckCircle2 className="h-4 w-4" />}
-                        {report.syncStatus === 'Failed' && <XCircle className="h-4 w-4" />}
-                        {report.syncStatus === 'Pending' && <Clock className="h-4 w-4" />}
-                        <span>{report.syncStatus}</span>
-                      </div>
-                    </div>
-
-                    <h3 className="mt-1.5 text-base font-semibold text-slate-950">{report.title}</h3>
-                    <p className="mt-1 text-sm text-slate-600">{report.description}</p>
-
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                      <span>{report.locationText}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums font-medium text-slate-800">
-                        {report.peopleAffected} affected
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>Via {report.deliveryChannel}</span>
-                    </div>
-
-                    {/* Action Controls for Pending / Failed Reports */}
-                    {isPendingOrFailed && (
-                      <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                        <button
-                          type="button"
-                          onClick={() => onRetryReport(report.id)}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap cursor-pointer"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                          <span>{report.syncStatus === 'Failed' ? 'Retry' : 'Send Now'}</span>
-                        </button>
-
-                        <a
-                          href={buildSmsHref(report)}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-800 transition-colors hover:bg-red-100 whitespace-nowrap"
-                        >
-                          <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-                          <span>Send via Normal Text (SMS)</span>
-                        </a>
-
-                        <button
-                          type="button"
-                          onClick={() => onRelayViaMesh(report.id)}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-                        >
-                          <Radio className="h-3.5 w-3.5 shrink-0 text-orange-600" />
-                          <span>Relay via Mesh</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedSmsId((prev) => (prev === report.id ? null : report.id))
-                          }
-                          className="ml-auto text-xs font-medium text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline cursor-pointer py-2 px-1"
-                        >
-                          {smsExpanded ? 'Hide SMS text' : 'Preview SMS'}
-                        </button>
-                      </div>
-                    )}
-
-                    {smsExpanded && (
-                      <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-700">
-                            Pre-filled Emergency SMS Payload
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopySms(report)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800 hover:text-slate-950 cursor-pointer"
-                          >
-                            {copiedId === report.id ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                <span>Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                        <pre className="mt-2 whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-700">
-                          {buildSmsPayload(report)}
-                        </pre>
-                      </div>
-                    )}
-                  </article>
-                );
-              })
-            )}
+            <button
+              type="button"
+              onClick={onOpenSavedReports}
+              className="mt-4 min-h-[50px] w-full rounded-xl bg-[#202923] px-5 py-3 text-[16px] font-bold text-white transition-colors hover:bg-[#313E36] cursor-pointer"
+            >
+              {t.common.viewSavedOutboxBtn}
+            </button>
           </div>
+
+          {/* Compact Offline Safety Card Always Accessible */}
+          <OfflineSafetyCard
+            checkedIds={checkedSafetyIds}
+            onToggleCheck={onToggleSafetyCheck}
+            compact
+          />
         </section>
       </div>
     </div>
