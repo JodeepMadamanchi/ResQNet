@@ -7,6 +7,9 @@ Jodeep Madamanchi
 	@JodeepMadamanchi
 Nishant Rajendra Makude
 	@nishantrm02-web
+Lavanya N 
+@Lavanya-1610
+Maruthi G
 
 # ResQNet — Low-Connectivity Field Reporting & Response Hub (PS07)
 
