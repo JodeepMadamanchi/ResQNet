@@ -1,3 +1,13 @@
+👥 Team & Contributors
+
+Built during [Hackathon Name] by:
+
+Team Member	GitHub:
+Jodeep Madamanchi
+	@JodeepMadamanchi
+Nishant Rajendra Makude
+	@nishantrm02-web
+
 # ResQNet — Low-Connectivity Field Reporting & Response Hub (PS07)
 
 **ResQNet** is an offline-first Progressive Web App (PWA) for multi-disaster emergency response (floods, cyclones, earthquakes, landslides, fires, and medical crises). Field volunteers can capture and queue reports in local Indian languages with zero internet, while rescue coordinators triage and dispatch teams from a prioritized command dashboard.
