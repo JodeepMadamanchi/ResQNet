@@ -1,13 +1,14 @@
 👥 Team & Contributors
 
-Built during [Hackathon Name] by:
+Built during [Tech To TakeOFF] by:
+THIS PROJECT HAS WON 2ND PLACE.
 
 Team Member	GitHub:
-Jodeep Madamanchi
+Jodeep Madamanchi-
 	@JodeepMadamanchi
-Nishant Rajendra Makude
+Nishant Rajendra Makude-
 	@nishantrm02-web
-Lavanya N 
+Lavanya N- 
 @Lavanya-1610
 Maruthi G
 
